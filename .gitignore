@@ -1,0 +1,28 @@
+# Python / venv
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+
+# Large local SoNovel binaries & downloaded ebooks
+pc-server/SoNovel/app.jar
+pc-server/SoNovel/sonovel.exe
+pc-server/SoNovel/sonovel.l4j.ini
+pc-server/SoNovel/runtime/
+pc-server/SoNovel/downloads/
+pc-server/SoNovel/logs/
+pc-server/SoNovel/config.ini
+*.tar.gz
+*.zip
+
+# Android / Gradle
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+*.apk
+*.aab
+*.iml
+.idea/
+.DS_Store
+Thumbs.db

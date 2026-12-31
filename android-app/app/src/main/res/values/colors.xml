@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="primary">#4F46E5</color>
+    <color name="primary_dark">#4338CA</color>
+    <color name="bg_page">#F6F7FB</color>
+    <color name="card_bg">#FFFFFF</color>
+    <color name="text_primary">#1F2937</color>
+    <color name="text_muted">#6B7280</color>
+    <color name="border_gray">#E5E7EB</color>
+    <color name="sonovel_bg">#E0F2FE</color>
+    <color name="sonovel_fg">#0369A1</color>
+    <color name="lncrawl_bg">#F3E8FF</color>
+    <color name="lncrawl_fg">#6D28D9</color>
+    <color name="success_bg">#ECFDF5</color>
+    <color name="success_fg">#065F46</color>
+    <color name="danger_fg">#DC2626</color>
+</resources>
