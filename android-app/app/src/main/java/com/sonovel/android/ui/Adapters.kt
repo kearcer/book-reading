@@ -1,12 +1,15 @@
 package com.sonovel.android.ui
 
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.sonovel.android.R
 import com.sonovel.android.databinding.ItemBookResultBinding
+import com.sonovel.android.databinding.ItemBookSourceBinding
 import com.sonovel.android.databinding.ItemLocalBookBinding
+import com.sonovel.android.engine.SourceManageItem
 import com.sonovel.android.model.BookSearchItem
 import com.sonovel.android.model.LocalBook
 import java.text.SimpleDateFormat
@@ -134,6 +137,74 @@ class LocalBookAdapter(
             val kb = bytes / 1024.0
             if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
             return String.format(Locale.US, "%.2f MB", kb / 1024.0)
+        }
+    }
+}
+
+class BookSourceAdapter(
+    private val onToggleSource: (SourceManageItem, Boolean) -> Unit,
+    private val onDeleteCustom: (SourceManageItem) -> Unit,
+) : RecyclerView.Adapter<BookSourceAdapter.ViewHolder>() {
+
+    private val items = mutableListOf<SourceManageItem>()
+
+    fun submitList(newItems: List<SourceManageItem>) {
+        items.clear()
+        items.addAll(newItems)
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
+        val binding = ItemBookSourceBinding.inflate(
+            LayoutInflater.from(parent.context),
+            parent,
+            false,
+        )
+        return ViewHolder(binding)
+    }
+
+    override fun getItemCount(): Int = items.size
+
+    override fun onBindViewHolder(holder: ViewHolder, position: Int) {
+        holder.bind(items[position], onToggleSource, onDeleteCustom)
+    }
+
+    class ViewHolder(
+        private val binding: ItemBookSourceBinding,
+    ) : RecyclerView.ViewHolder(binding.root) {
+
+        fun bind(
+            item: SourceManageItem,
+            onToggleSource: (SourceManageItem, Boolean) -> Unit,
+            onDeleteCustom: (SourceManageItem) -> Unit,
+        ) {
+            val ctx = binding.root.context
+            binding.tvSourceTag.text = if (item.isCustom) "自定义" else "内置"
+            binding.tvSourceTag.setBackgroundColor(
+                ContextCompat.getColor(ctx, if (item.isCustom) R.color.lncrawl_bg else R.color.sonovel_bg)
+            )
+            binding.tvSourceTag.setTextColor(
+                ContextCompat.getColor(ctx, if (item.isCustom) R.color.lncrawl_fg else R.color.sonovel_fg)
+            )
+
+            binding.tvSourceName.text = item.name
+            binding.tvSourceUrl.text = item.url.ifBlank { item.key }
+            if (item.comment.isNotBlank()) {
+                binding.tvSourceComment.visibility = View.VISIBLE
+                binding.tvSourceComment.text = item.comment
+            } else {
+                binding.tvSourceComment.visibility = View.GONE
+            }
+
+            binding.btnDeleteSource.visibility = if (item.isCustom) View.VISIBLE else View.GONE
+            binding.btnDeleteSource.setOnClickListener { onDeleteCustom(item) }
+
+            binding.swSourceEnabled.setOnCheckedChangeListener(null)
+            binding.swSourceEnabled.isChecked = item.enabled
+            binding.swSourceEnabled.isEnabled = item.searchable
+            binding.swSourceEnabled.setOnCheckedChangeListener { _, isChecked ->
+                onToggleSource(item, isChecked)
+            }
         }
     }
 }

@@ -13,6 +13,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.EditText
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -23,12 +24,15 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.tabs.TabLayout
 import com.sonovel.android.data.SettingsStore
 import com.sonovel.android.databinding.ActivityMainBinding
+import com.sonovel.android.engine.ImportResult
+import com.sonovel.android.engine.SourceManageItem
 import com.sonovel.android.model.BookSearchItem
 import com.sonovel.android.model.LocalBook
 import com.sonovel.android.network.AppReleaseInfo
 import com.sonovel.android.network.AppUpdater
 import com.sonovel.android.network.BookApiClient
 import com.sonovel.android.network.WebDavUploader
+import com.sonovel.android.ui.BookSourceAdapter
 import com.sonovel.android.ui.LocalBookAdapter
 import com.sonovel.android.ui.SearchResultAdapter
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingInstallApk: File? = null
 
     private lateinit var searchAdapter: SearchResultAdapter
+    private lateinit var sourceAdapter: BookSourceAdapter
     private lateinit var localAdapter: LocalBookAdapter
     private var allSearchResults: List<BookSearchItem> = emptyList()
     private var lastSearchErrorNote: String = ""
@@ -81,9 +86,19 @@ class MainActivity : AppCompatActivity() {
         setupRecyclerViews()
         loadSettingsIntoViews()
         bindActions()
+        refreshSourcesList()
         refreshLocalBooks()
         checkServerStatus()
         checkAppUpdate(manual = false)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_SOURCE_FILE && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            importSourceFromFileUri(uri)
+        }
     }
 
     override fun onResume() {
@@ -122,10 +137,13 @@ class MainActivity : AppCompatActivity() {
     private fun setupTabs() {
         binding.tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
-                val isSearch = tab.position == 0
-                binding.panelSearch.visibility = if (isSearch) View.VISIBLE else View.GONE
-                binding.panelSettings.visibility = if (isSearch) View.GONE else View.VISIBLE
-                if (!isSearch) refreshLocalBooks()
+                binding.panelSearch.visibility = if (tab.position == 0) View.VISIBLE else View.GONE
+                binding.panelSources.visibility = if (tab.position == 1) View.VISIBLE else View.GONE
+                binding.panelSettings.visibility = if (tab.position == 2) View.VISIBLE else View.GONE
+                when (tab.position) {
+                    1 -> refreshSourcesList()
+                    2 -> refreshLocalBooks()
+                }
             }
 
             override fun onTabUnselected(tab: TabLayout.Tab) = Unit
@@ -155,6 +173,17 @@ class MainActivity : AppCompatActivity() {
         searchAdapter = SearchResultAdapter { item -> startDownloadAndSync(item) }
         binding.rvResults.layoutManager = LinearLayoutManager(this)
         binding.rvResults.adapter = searchAdapter
+
+        sourceAdapter = BookSourceAdapter(
+            onToggleSource = { item, enabled ->
+                apiClient.sourceManager.setSourceEnabled(item.key, enabled)
+                refreshSourcesList()
+                checkServerStatus()
+            },
+            onDeleteCustom = { item -> confirmDeleteCustomSource(item) },
+        )
+        binding.rvSources.layoutManager = LinearLayoutManager(this)
+        binding.rvSources.adapter = sourceAdapter
 
         localAdapter = LocalBookAdapter(
             onUploadDav = { book -> uploadLocalBookToJianguoyun(book) },
@@ -283,6 +312,40 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+
+        binding.btnImportFile.setOnClickListener {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain", "application/octet-stream"))
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_PICK_SOURCE_FILE)
+        }
+
+        binding.btnImportPaste.setOnClickListener { showPasteImportDialog() }
+        binding.btnImportUrl.setOnClickListener { showUrlImportDialog() }
+
+        binding.btnEnableAllSources.setOnClickListener {
+            apiClient.sourceManager.enableAllSources()
+            refreshSourcesList()
+            checkServerStatus()
+            toast("已启用全部书源")
+        }
+
+        binding.btnClearCustomSources.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("清空自定义书源")
+                .setMessage("确定删除所有自己导入的书源吗？（内置书源不会受影响）")
+                .setPositiveButton("清空") { _, _ ->
+                    val removed = apiClient.sourceManager.clearCustomSources()
+                    refreshSourcesList()
+                    checkServerStatus()
+                    toast("已清空 $removed 条自定义书源")
+                }
+                .setNegativeButton("取消", null)
+                .show()
         }
     }
 
@@ -621,7 +684,125 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshSourcesList() {
+        val items = apiClient.sourceManager.getManageItems()
+        sourceAdapter.submitList(items)
+        val enabledCount = items.count { it.enabled && it.searchable }
+        val customCount = items.count { it.isCustom }
+        val builtInCount = items.size - customCount
+        binding.tvSourceSummary.text =
+            "共 ${items.size} 条书源 · 已启用 $enabledCount 条（内置 $builtInCount / 自定义 $customCount）"
+    }
+
+    private fun importSourceFromFileUri(uri: Uri) {
+        uiScope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: throw IllegalStateException("无法读取所选文件")
+                }
+                val result = withContext(Dispatchers.IO) {
+                    apiClient.sourceManager.importFromText(text)
+                }
+                onSourcesImported(result)
+            } catch (e: Exception) {
+                toast("导入失败：${e.message}")
+            }
+        }
+    }
+
+    private fun showPasteImportDialog() {
+        val input = EditText(this).apply {
+            hint = "在此粘贴 SoNovel JSON / JSON5 书源文本（[...] 或 {...}）"
+            minLines = 6
+            maxLines = 12
+            textSize = 13f
+            setPadding(36, 24, 36, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("粘贴导入书源")
+            .setView(input)
+            .setPositiveButton("导入") { _, _ ->
+                val raw = input.text.toString()
+                if (raw.isBlank()) {
+                    toast("内容为空")
+                    return@setPositiveButton
+                }
+                uiScope.launch {
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            apiClient.sourceManager.importFromText(raw)
+                        }
+                        onSourcesImported(result)
+                    } catch (e: Exception) {
+                        toast("导入失败：${e.message}")
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showUrlImportDialog() {
+        val input = EditText(this).apply {
+            hint = "输入书源 JSON 订阅链接（https://...）"
+            isSingleLine = true
+            textSize = 14f
+            setPadding(36, 24, 36, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("从链接导入书源")
+            .setView(input)
+            .setPositiveButton("下载并导入") { _, _ ->
+                val url = input.text.toString().trim()
+                if (url.isBlank()) {
+                    toast("请输入链接")
+                    return@setPositiveButton
+                }
+                uiScope.launch {
+                    binding.btnImportUrl.isEnabled = false
+                    binding.btnImportUrl.text = "导入中..."
+                    try {
+                        val result = apiClient.sourceManager.importFromUrl(url)
+                        onSourcesImported(result)
+                    } catch (e: Exception) {
+                        toast("链接导入失败：${e.message}")
+                    } finally {
+                        binding.btnImportUrl.isEnabled = true
+                        binding.btnImportUrl.text = "链接导入"
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun onSourcesImported(result: ImportResult) {
+        refreshSourcesList()
+        checkServerStatus()
+        val skippedNote = if (result.skipped > 0) "，跳过无效 ${result.skipped} 条" else ""
+        toast("导入成功：新增 ${result.added} 条，更新 ${result.updated} 条$skippedNote")
+    }
+
+    private fun confirmDeleteCustomSource(item: SourceManageItem) {
+        AlertDialog.Builder(this)
+            .setTitle("删除自定义书源")
+            .setMessage("确定删除书源「${item.name}」吗？")
+            .setPositiveButton("删除") { _, _ ->
+                apiClient.sourceManager.deleteCustomSource(item.key)
+                refreshSourcesList()
+                checkServerStatus()
+                toast("已删除「${item.name}」")
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun toast(msg: String) {
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    }
+
+    companion object {
+        private const val REQ_PICK_SOURCE_FILE = 2001
     }
 }

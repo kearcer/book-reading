@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.sonovel.android.engine.NativeBookEngine
+import com.sonovel.android.engine.SourceManager
 import com.sonovel.android.model.AppSettings
 import com.sonovel.android.model.BookSearchItem
 import com.sonovel.android.model.LocalBook
@@ -25,7 +26,8 @@ import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 
 class BookApiClient(private val context: Context) {
-    private val nativeEngine = NativeBookEngine(context)
+    val sourceManager = SourceManager(context)
+    private val nativeEngine = NativeBookEngine(context, sourceManager)
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)

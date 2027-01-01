@@ -38,7 +38,10 @@ import java.util.regex.Pattern
  * Native on-device book search & download engine executing SoNovel JSON rules directly
  * with OkHttp + Jsoup + Rhino, requiring zero Termux or external server setup.
  */
-class NativeBookEngine(private val context: Context) {
+class NativeBookEngine(
+    private val context: Context,
+    val sourceManager: SourceManager = SourceManager(context),
+) {
 
     private val dispatcher = Dispatcher().apply {
         maxRequests = 48
@@ -54,12 +57,10 @@ class NativeBookEngine(private val context: Context) {
         .followRedirects(true)
         .build()
 
-    private val rules: List<SourceRule> by lazy { loadBundledRules() }
-
-    fun sourceCount(): Int = rules.count { !it.disabled && it.search != null && !it.search.disabled }
+    fun sourceCount(): Int = sourceManager.getActiveSearchRules().size
 
     suspend fun search(keyword: String): SearchResponse = withContext(Dispatchers.IO) {
-        val activeRules = rules.filter { !it.disabled && it.search != null && !it.search.disabled }
+        val activeRules = sourceManager.getActiveSearchRules()
         val gate = Semaphore(14)
         val errors = mutableListOf<String>()
 
@@ -135,9 +136,10 @@ class NativeBookEngine(private val context: Context) {
         format: String,
         onProgress: suspend (message: String, current: Int, total: Int) -> Unit,
     ): File = withContext(Dispatchers.IO) {
+        val allRules = sourceManager.getAllRules()
         val ruleId = item.rawJson.optInt("ruleId", -1)
-        val rule = rules.firstOrNull { it.id == ruleId }
-            ?: rules.firstOrNull { it.name == item.sourceName }
+        val rule = allRules.firstOrNull { it.id == ruleId }
+            ?: allRules.firstOrNull { it.name == item.sourceName }
             ?: throw IllegalStateException("未找到对应书源规则：${item.sourceName}")
 
         onProgress("正在获取书籍目录...", 0, 100)
@@ -746,92 +748,6 @@ class NativeBookEngine(private val context: Context) {
 
     private fun sanitizeFilename(raw: String): String {
         return raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(80)
-    }
-
-    private fun loadBundledRules(): List<SourceRule> {
-        val list = mutableListOf<SourceRule>()
-        val files = listOf("rules/extra.json", "rules/main.json", "rules/rate-limit.json")
-        var nextId = 1
-        for (assetPath in files) {
-            val jsonText = runCatching {
-                context.assets.open(assetPath).bufferedReader(Charsets.UTF_8).use { it.readText() }
-            }.getOrNull() ?: continue
-            val arr = JSONArray(jsonText)
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                list.add(parseSourceRule(nextId++, obj))
-            }
-        }
-        return list
-    }
-
-    private fun parseSourceRule(id: Int, obj: JSONObject): SourceRule {
-        val sObj = obj.optJSONObject("search")
-        val bObj = obj.optJSONObject("book") ?: JSONObject()
-        val tObj = obj.optJSONObject("toc") ?: JSONObject()
-        val cObj = obj.optJSONObject("chapter") ?: JSONObject()
-        val crObj = obj.optJSONObject("crawl") ?: JSONObject()
-
-        val search = sObj?.let {
-            SearchRule(
-                disabled = it.optBoolean("disabled", false),
-                url = it.optString("url", ""),
-                method = it.optString("method", "get"),
-                data = it.optString("data", ""),
-                cookies = it.optString("cookies", ""),
-                result = it.optString("result", ""),
-                bookName = it.optString("bookName", ""),
-                author = it.optString("author", ""),
-                latestChapter = it.optString("latestChapter", ""),
-                lastUpdateTime = it.optString("lastUpdateTime", ""),
-                nextPage = it.optString("nextPage", ""),
-                timeoutSec = it.optLong("timeout", 15L).coerceAtLeast(8L),
-            )
-        }
-
-        return SourceRule(
-            id = id,
-            url = obj.optString("url", ""),
-            name = obj.optString("name", "书源$id"),
-            disabled = obj.optBoolean("disabled", false),
-            search = search,
-            book = BookRule(
-                url = bObj.optString("url", ""),
-                bookName = bObj.optString("bookName", ""),
-                author = bObj.optString("author", ""),
-                intro = bObj.optString("intro", ""),
-                coverUrl = bObj.optString("coverUrl", ""),
-                latestChapter = bObj.optString("latestChapter", ""),
-                lastUpdateTime = bObj.optString("lastUpdateTime", ""),
-            ),
-            toc = TocRule(
-                url = tObj.optString("url", ""),
-                baseUri = tObj.optString("baseUri", ""),
-                list = tObj.optString("list", ""),
-                item = tObj.optString("item", ""),
-                nextPage = tObj.optString("nextPage", ""),
-                isDesc = tObj.optBoolean("isDesc", false),
-            ),
-            chapter = ChapterRule(
-                title = cObj.optString("title", ""),
-                content = cObj.optString("content", ""),
-                paragraphTagClosed = cObj.optBoolean("paragraphTagClosed", false),
-                paragraphTag = cObj.optString("paragraphTag", ""),
-                filterTxt = cObj.optString("filterTxt", ""),
-                filterTag = cObj.optString("filterTag", ""),
-                nextPage = cObj.optString("nextPage", ""),
-                nextPageInJs = cObj.optString("nextPageInJs", ""),
-                nextChapterLink = cObj.optString("nextChapterLink", ""),
-                timeoutSec = cObj.optLong("timeout", 20L).coerceAtLeast(10L),
-            ),
-            crawl = CrawlRule(
-                concurrency = crObj.optInt("concurrency", 6).coerceIn(1, 8),
-                minIntervalMs = crObj.optLong("minInterval", 200L),
-                maxIntervalMs = crObj.optLong("maxInterval", 400L),
-                maxAttempts = crObj.optInt("maxAttempts", 3),
-                retryMinIntervalMs = crObj.optLong("retryMinInterval", 1200L),
-            ),
-        )
     }
 
     companion object {

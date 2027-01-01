@@ -7,7 +7,9 @@
 ## 目录结构
 
 - `android-app/`：原生 Android 客户端（Kotlin + ViewBinding + Jsoup + Rhino + OkHttp）
-  - **默认开启手机内置直连引擎**：内置 `assets/rules/main.json` 与 `rate-limit.json`，直接搜书、解析章节并生成标准 EPUB / TXT
+  - **默认开启手机内置直连引擎**：内置 `assets/rules/` 基础书源，直接搜书、解析章节并生成标准 EPUB / TXT
+  - **书源管理与导入**：支持在 App 内导入本地 `.json`/`.json5` 文件、粘贴文本或订阅链接，支持单独开关启用/禁用及删除自定义书源
+  - **应用内自动更新**：支持启动检测与手动检查 GitHub Releases 更新并直接下载安装
   - 支持下载后自动保存到手机 `Downloads/SoNovel`
   - 支持**坚果云 WebDAV** 测试连接、自动创建远端目录、下载后自动上传或本地手动上传
 - `pc-server/`：可选的 PC 端双引擎聚合服务（SoNovel + `lncrawl`）

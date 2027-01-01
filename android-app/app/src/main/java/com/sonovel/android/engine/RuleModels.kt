@@ -59,12 +59,33 @@ data class SourceRule(
     val id: Int,
     val url: String,
     val name: String,
+    val comment: String = "",
+    val isCustom: Boolean = false,
     val disabled: Boolean = false,
     val search: SearchRule? = null,
     val book: BookRule = BookRule(),
     val toc: TocRule = TocRule(),
     val chapter: ChapterRule = ChapterRule(),
     val crawl: CrawlRule = CrawlRule(),
+) {
+    val storageKey: String
+        get() = url.trim().ifBlank { name.trim() }
+}
+
+data class SourceManageItem(
+    val key: String,
+    val name: String,
+    val url: String,
+    val comment: String,
+    val isCustom: Boolean,
+    val enabled: Boolean,
+    val searchable: Boolean,
+)
+
+data class ImportResult(
+    val added: Int,
+    val updated: Int,
+    val skipped: Int,
 )
 
 data class ChapterEntry(
