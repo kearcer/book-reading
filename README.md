@@ -42,3 +42,15 @@
 - 在 App 的「本地与坚果云」页签中填入：
   - **电脑端服务地址**：`http://<电脑局域网IP>:8765`（Android 模拟器填 `http://10.0.2.2:8765`）
   - **坚果云 WebDAV**：`https://dav.jianguoyun.com/dav/`、坚果云账号、网页端生成的**第三方应用密码**、目标目录（如 `Books/SoNovel`）。
+
+### 3. CI/CD 与打 Tag 自动发版本
+
+本仓库已配置 GitHub Actions（[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml)）：
+
+- **日常 CI（推送到 `main` 或发起 PR）**：自动检查 `pc-server` 语法与书源 JSON，并编译 Android Debug / Release APK 上传为构建产物（Artifacts）。
+- **打 Tag 自动发版（推送 `v*` 标签）**：自动按 Tag 版本号编译安装版 APK 与 PC 端代码压缩包、生成 `SHA256SUMS.txt` 并发布到 GitHub Releases：
+  ```bash
+  git tag v1.0.0
+  git push origin v1.0.0
+  ```
+- *(可选正式签名)*：如需用自有签名证书签名 Release APK，可在 GitHub 仓库 `Settings -> Secrets and variables -> Actions` 中配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`；未配置时默认回退 Debug 签名以保证 Release APK 可直接安装。

@@ -1,0 +1,156 @@
+name: CI/CD Build & Tag Release
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  pc-server-check:
+    name: Check & Package PC Server
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Syntax & rules validation
+        run: |
+          python -m py_compile pc-server/simple_ui.py
+          python -c "import json, pathlib; [json.loads(p.read_text(encoding='utf-8')) for p in pathlib.Path('pc-server/SoNovel/rules').glob('*.json')]"
+
+      - name: Package PC server bundle
+        run: |
+          mkdir -p dist
+          zip -r dist/pc-server.zip pc-server -x "pc-server/.venv/*" "pc-server/__pycache__/*"
+
+      - name: Upload PC server artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: book-reading-pc-server
+          path: dist/pc-server.zip
+          retention-days: 30
+
+  android-build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Compute version metadata
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            VER_NAME="${TAG_NAME#v}"
+          else
+            TAG_NAME="dev-${GITHUB_RUN_NUMBER}"
+            VER_NAME="1.0.0-dev.${GITHUB_RUN_NUMBER}"
+          fi
+
+          if [[ "${VER_NAME}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+            VER_CODE=$(( ${BASH_REMATCH[1]} * 10000 + ${BASH_REMATCH[2]} * 100 + ${BASH_REMATCH[3]} ))
+          else
+            VER_CODE="${GITHUB_RUN_NUMBER}"
+          fi
+          if (( VER_CODE < 1 )); then
+            VER_CODE=1
+          fi
+
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Decode optional release keystore
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        shell: bash
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > android-app/release.keystore
+          echo "RELEASE_STORE_FILE=${GITHUB_WORKSPACE}/android-app/release.keystore" >> "$GITHUB_ENV"
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+
+      - name: Grant execute permission for gradlew
+        working-directory: android-app
+        run: chmod +x gradlew
+
+      - name: Build Debug & Release APKs
+        working-directory: android-app
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew assembleDebug assembleRelease --no-daemon \
+            -PversionName="${{ steps.version.outputs.version_name }}" \
+            -PversionCode="${{ steps.version.outputs.version_code }}"
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: book-reading-debug-apk
+          path: android-app/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - name: Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: book-reading-release-apk
+          path: android-app/app/build/outputs/apk/release/app-release.apk
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [pc-server-check, android-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Release APK
+        uses: actions/download-artifact@v4
+        with:
+          name: book-reading-release-apk
+          path: release-assets
+
+      - name: Download PC Server Bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: book-reading-pc-server
+          path: release-assets
+
+      - name: Prepare versioned release files and checksums
+        working-directory: release-assets
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          mv app-release.apk "BookReading-${TAG}.apk"
+          mv pc-server.zip "BookReading-pc-server-${TAG}.zip"
+          sha256sum "BookReading-${TAG}.apk" "BookReading-pc-server-${TAG}.zip" > SHA256SUMS.txt
+          ls -lh
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/BookReading-*.apk
+            release-assets/BookReading-pc-server-*.zip
+            release-assets/SHA256SUMS.txt
