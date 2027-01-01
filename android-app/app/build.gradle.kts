@@ -19,6 +19,12 @@ android {
     }
 
     signingConfigs {
+        create("sharedDebug") {
+            storeFile = file("shared-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         create("release") {
             val storePath = System.getenv("RELEASE_STORE_FILE")
             if (!storePath.isNullOrBlank() && file(storePath).exists()) {
@@ -31,13 +37,16 @@ android {
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("sharedDebug")
+        }
         release {
             val releaseConfig = signingConfigs.getByName("release")
             signingConfig = if (releaseConfig.storeFile != null) {
                 releaseConfig
             } else {
-                // Fallback to debug keystore so CI tag builds remain directly installable.
-                signingConfigs.getByName("debug")
+                // Deterministic shared debug keystore so CI builds keep identical signing across runners.
+                signingConfigs.getByName("sharedDebug")
             }
             isMinifyEnabled = false
             proguardFiles(
