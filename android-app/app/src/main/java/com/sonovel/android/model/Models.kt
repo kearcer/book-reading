@@ -42,4 +42,5 @@ data class AppSettings(
     val davPassword: String,
     val davRemoteDir: String,
     val autoUploadDav: Boolean,
+    val ghProxyPrefix: String,
 )

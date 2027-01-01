@@ -15,7 +15,12 @@ class SettingsStore(context: Context) {
             davPassword = prefs.getString(KEY_DAV_PASS, "") ?: "",
             davRemoteDir = prefs.getString(KEY_DAV_DIR, DEFAULT_DAV_DIR) ?: DEFAULT_DAV_DIR,
             autoUploadDav = prefs.getBoolean(KEY_AUTO_UPLOAD, true),
+            ghProxyPrefix = prefs.getString(KEY_GH_PROXY, "") ?: "",
         )
+    }
+
+    fun saveGhProxy(prefix: String) {
+        prefs.edit().putString(KEY_GH_PROXY, prefix.trim()).apply()
     }
 
     fun saveEngineMode(useBuiltIn: Boolean, serverUrl: String) {
@@ -49,6 +54,7 @@ class SettingsStore(context: Context) {
         private const val KEY_DAV_PASS = "dav_pass"
         private const val KEY_DAV_DIR = "dav_dir"
         private const val KEY_AUTO_UPLOAD = "auto_upload"
+        private const val KEY_GH_PROXY = "gh_proxy"
 
         const val DEFAULT_SERVER_URL = "http://127.0.0.1:8765"
         const val DEFAULT_DAV_URL = "https://dav.jianguoyun.com/dav/"

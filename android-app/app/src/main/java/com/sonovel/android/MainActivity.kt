@@ -3,8 +3,10 @@ package com.sonovel.android
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
@@ -20,6 +22,8 @@ import com.sonovel.android.data.SettingsStore
 import com.sonovel.android.databinding.ActivityMainBinding
 import com.sonovel.android.model.BookSearchItem
 import com.sonovel.android.model.LocalBook
+import com.sonovel.android.network.AppReleaseInfo
+import com.sonovel.android.network.AppUpdater
 import com.sonovel.android.network.BookApiClient
 import com.sonovel.android.network.WebDavUploader
 import com.sonovel.android.ui.LocalBookAdapter
@@ -30,14 +34,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var settingsStore: SettingsStore
     private lateinit var apiClient: BookApiClient
+    private lateinit var appUpdater: AppUpdater
     private val webDavUploader = WebDavUploader()
     private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var pendingInstallApk: File? = null
 
     private lateinit var searchAdapter: SearchResultAdapter
     private lateinit var localAdapter: LocalBookAdapter
@@ -60,6 +67,7 @@ class MainActivity : AppCompatActivity() {
 
         settingsStore = SettingsStore(this)
         apiClient = BookApiClient(this)
+        appUpdater = AppUpdater(this)
 
         requestLegacyStoragePermissionIfNeeded()
         setupTabs()
@@ -69,11 +77,19 @@ class MainActivity : AppCompatActivity() {
         bindActions()
         refreshLocalBooks()
         checkServerStatus()
+        checkAppUpdate(manual = false)
     }
 
     override fun onResume() {
         super.onResume()
         checkServerStatus()
+        val pendingApk = pendingInstallApk
+        if (pendingApk != null && pendingApk.exists()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
+                pendingInstallApk = null
+                launchApkInstaller(pendingApk)
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -147,6 +163,8 @@ class MainActivity : AppCompatActivity() {
         binding.etDavPass.setText(s.davPassword)
         binding.etDavPath.setText(s.davRemoteDir)
         binding.swAutoUpload.isChecked = s.autoUploadDav
+        binding.etGhProxy.setText(s.ghProxyPrefix)
+        binding.tvAppVersion.text = "当前版本：v${appUpdater.currentVersionName()}"
         updateEngineModeUi(s.useBuiltInEngine)
     }
 
@@ -233,6 +251,11 @@ class MainActivity : AppCompatActivity() {
                     binding.btnTestDav.isEnabled = true
                 }
             }
+        }
+
+        binding.btnCheckUpdate.setOnClickListener {
+            settingsStore.saveGhProxy(binding.etGhProxy.text.toString())
+            checkAppUpdate(manual = true)
         }
     }
 
@@ -432,6 +455,110 @@ class MainActivity : AppCompatActivity() {
             binding.progressBar.progress = current
         } else {
             binding.progressBar.isIndeterminate = true
+        }
+    }
+
+    private fun checkAppUpdate(manual: Boolean) {
+        val ghProxy = settingsStore.load().ghProxyPrefix
+        uiScope.launch {
+            if (manual) {
+                binding.btnCheckUpdate.isEnabled = false
+                binding.btnCheckUpdate.text = "检查中..."
+            }
+            try {
+                val release = appUpdater.checkForUpdate(ghProxy)
+                if (release != null) {
+                    showUpdateDialog(release)
+                } else if (manual) {
+                    toast("当前已是最新版本 (v${appUpdater.currentVersionName()})")
+                }
+            } catch (e: Exception) {
+                if (manual) toast("检查更新失败：${e.message}")
+            } finally {
+                if (manual) {
+                    binding.btnCheckUpdate.isEnabled = true
+                    binding.btnCheckUpdate.text = "检查更新"
+                }
+            }
+        }
+    }
+
+    private fun showUpdateDialog(release: AppReleaseInfo) {
+        val current = appUpdater.currentVersionName()
+        AlertDialog.Builder(this)
+            .setTitle("发现新版本 ${release.tagName}")
+            .setMessage("当前版本：v$current\n最新版本：${release.tagName}\n\n更新说明：\n${release.releaseNotes}")
+            .setPositiveButton("立即下载安装") { _, _ ->
+                startDownloadAndInstallUpdate(release)
+            }
+            .setNegativeButton("稍后再说", null)
+            .show()
+    }
+
+    private fun startDownloadAndInstallUpdate(release: AppReleaseInfo) {
+        uiScope.launch {
+            binding.btnCheckUpdate.isEnabled = false
+            binding.btnCheckUpdate.text = "下载中..."
+            setProgress(true, "正在下载更新 ${release.tagName}...", 0, 100)
+            try {
+                val apkFile = appUpdater.downloadApk(release) { downloaded, total ->
+                    withContext(Dispatchers.Main) {
+                        if (total > 0) {
+                            val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                            val mbDone = String.format("%.1f", downloaded / (1024.0 * 1024.0))
+                            val mbTotal = String.format("%.1f", total / (1024.0 * 1024.0))
+                            binding.btnCheckUpdate.text = "下载 $pct%"
+                            setProgress(true, "下载更新 ${release.tagName} (${mbDone}/${mbTotal} MB)", pct, 100)
+                        } else {
+                            val mbDone = String.format("%.1f", downloaded / (1024.0 * 1024.0))
+                            binding.btnCheckUpdate.text = "${mbDone}MB"
+                            setProgress(true, "下载更新 ${release.tagName} (已下载 $mbDone MB)", 0, 0)
+                        }
+                    }
+                }
+                setProgress(false)
+                installApkWithPermissionCheck(apkFile)
+            } catch (e: Exception) {
+                setProgress(false)
+                toast("下载更新失败：${e.message}")
+            } finally {
+                binding.btnCheckUpdate.isEnabled = true
+                binding.btnCheckUpdate.text = "检查更新"
+            }
+        }
+    }
+
+    private fun installApkWithPermissionCheck(apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingInstallApk = apkFile
+            AlertDialog.Builder(this)
+                .setTitle("需要安装权限")
+                .setMessage("更新安装包已下载完成。请允许本应用「安装未知来源应用」，授权后返回即可自动开始安装。")
+                .setPositiveButton("去授权") { _, _ ->
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName"),
+                    )
+                    startActivity(intent)
+                }
+                .setNegativeButton("取消", null)
+                .show()
+            return
+        }
+        launchApkInstaller(apkFile)
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            startActivity(intent)
+        }.onFailure {
+            toast("无法调起系统安装器：${it.message}")
         }
     }
 
