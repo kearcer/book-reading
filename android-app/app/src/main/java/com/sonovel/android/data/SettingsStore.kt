@@ -45,7 +45,7 @@ class SettingsStore(context: Context) {
         private const val KEY_DAV_DIR = "dav_dir"
         private const val KEY_AUTO_UPLOAD = "auto_upload"
 
-        const val DEFAULT_SERVER_URL = "http://10.0.2.2:8765"
+        const val DEFAULT_SERVER_URL = "http://127.0.0.1:8765"
         const val DEFAULT_DAV_URL = "https://dav.jianguoyun.com/dav/"
         const val DEFAULT_DAV_DIR = "Books/SoNovel"
 

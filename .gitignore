@@ -3,6 +3,7 @@
 __pycache__/
 *.py[cod]
 *.log
+*.pid
 
 # Large local SoNovel binaries & downloaded ebooks
 pc-server/SoNovel/app.jar

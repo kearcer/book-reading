@@ -26,11 +26,12 @@ jobs:
         run: |
           python -m py_compile pc-server/simple_ui.py
           python -c "import json, pathlib; [json.loads(p.read_text(encoding='utf-8')) for p in pathlib.Path('pc-server/SoNovel/rules').glob('*.json')]"
+          bash -n termux/install_termux.sh termux/start_server.sh termux/stop_server.sh
 
-      - name: Package PC server bundle
+      - name: Package server & Termux bundle
         run: |
           mkdir -p dist
-          zip -r dist/pc-server.zip pc-server -x "pc-server/.venv/*" "pc-server/__pycache__/*"
+          zip -r dist/pc-server.zip pc-server termux -x "pc-server/.venv/*" "pc-server/__pycache__/*"
 
       - name: Upload PC server artifact
         uses: actions/upload-artifact@v4

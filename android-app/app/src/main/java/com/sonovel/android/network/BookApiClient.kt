@@ -60,6 +60,7 @@ class BookApiClient(private val context: Context) {
             val ln = json.optJSONObject("lncrawl") ?: JSONObject()
             ServerStatus(
                 sonovelOk = sn.optBoolean("ok", false),
+                sonovelEnabled = sn.optBoolean("enabled", true),
                 sonovelVersion = sn.optString("version", ""),
                 lncrawlReady = ln.optBoolean("ready", false),
                 lncrawlSources = ln.optInt("totalSources", 0),

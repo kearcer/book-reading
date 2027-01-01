@@ -71,6 +71,11 @@ class MainActivity : AppCompatActivity() {
         checkServerStatus()
     }
 
+    override fun onResume() {
+        super.onResume()
+        checkServerStatus()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         uiScope.cancel()
@@ -159,6 +164,32 @@ class MainActivity : AppCompatActivity() {
             checkServerStatus(showToast = true)
         }
 
+        binding.btnPresetTermux.setOnClickListener {
+            binding.etServerUrl.setText("http://127.0.0.1:8765")
+            settingsStore.saveServerUrl("http://127.0.0.1:8765")
+            checkServerStatus(showToast = true)
+        }
+
+        binding.btnPresetLan.setOnClickListener {
+            binding.etServerUrl.setText("http://192.168.1.")
+            binding.etServerUrl.requestFocus()
+            binding.etServerUrl.setSelection(binding.etServerUrl.text.length)
+        }
+
+        binding.btnPresetEmulator.setOnClickListener {
+            binding.etServerUrl.setText("http://10.0.2.2:8765")
+            settingsStore.saveServerUrl("http://10.0.2.2:8765")
+            checkServerStatus(showToast = true)
+        }
+
+        binding.btnOpenTermux.setOnClickListener {
+            openTermuxApp()
+        }
+
+        binding.btnRetryStatus.setOnClickListener {
+            checkServerStatus(showToast = true)
+        }
+
         binding.btnSaveDav.setOnClickListener {
             persistWebDavInputs()
             toast("坚果云配置已保存")
@@ -196,17 +227,33 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun openTermuxApp() {
+        val intent = packageManager.getLaunchIntentForPackage("com.termux")
+        if (intent != null) {
+            startActivity(intent)
+        } else {
+            toast("未检测到 Termux，请先安装 Termux 与 Termux:Widget 并运行安装脚本")
+        }
+    }
+
     private fun checkServerStatus(showToast: Boolean = false) {
         val baseUrl = settingsStore.load().serverUrl
         uiScope.launch {
             try {
                 val st = apiClient.getStatus(baseUrl)
-                val snText = if (st.sonovelOk) "SoNovel v${st.sonovelVersion}" else "SoNovel离线"
                 val lnText = if (st.lncrawlReady) "lncrawl(${st.lncrawlSources}源)" else "lncrawl初始化中"
-                binding.tvHeaderStatus.text = "已连接 · $snText · $lnText"
-                if (showToast) toast("服务连接成功：$snText / $lnText")
+                val statusSummary = if (!st.sonovelEnabled) {
+                    "本机模式已就绪 · $lnText"
+                } else {
+                    val snText = if (st.sonovelOk) "SoNovel v${st.sonovelVersion}" else "SoNovel离线"
+                    "已连接 · $snText · $lnText"
+                }
+                binding.tvHeaderStatus.text = statusSummary
+                binding.termuxBanner.visibility = View.GONE
+                if (showToast) toast(statusSummary)
             } catch (e: Exception) {
                 binding.tvHeaderStatus.text = "未连接服务 ($baseUrl)"
+                binding.termuxBanner.visibility = View.VISIBLE
                 if (showToast) toast("连接失败：${e.message}")
             }
         }

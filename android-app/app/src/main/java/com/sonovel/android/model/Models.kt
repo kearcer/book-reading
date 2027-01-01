@@ -21,6 +21,7 @@ data class SearchResponse(
 
 data class ServerStatus(
     val sonovelOk: Boolean,
+    val sonovelEnabled: Boolean,
     val sonovelVersion: String,
     val lncrawlReady: Boolean,
     val lncrawlSources: Int,

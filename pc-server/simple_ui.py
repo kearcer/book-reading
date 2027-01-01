@@ -772,6 +772,9 @@ HTML_PAGE = """<!DOCTYPE html>
         if (info.sonovel?.ok) {
           sonovelBadge.textContent = `SoNovel v${info.sonovel.version || ''}`;
           sonovelBadge.classList.remove('offline');
+        } else if (info.sonovel?.enabled === false) {
+          sonovelBadge.textContent = '仅 lncrawl 模式';
+          sonovelBadge.classList.remove('offline');
         } else {
           sonovelBadge.textContent = 'SoNovel 未连接';
           sonovelBadge.classList.add('offline');
@@ -1119,6 +1122,15 @@ def is_port_open(host: str, port: int) -> bool:
         return sock.connect_ex((host, port)) == 0
 
 
+def is_sonovel_available(port: int) -> bool:
+    """Return True if SoNovel is already running or can be launched locally."""
+    if is_port_open("127.0.0.1", port):
+        return True
+    if sys.platform == "win32" and EXE_PATH.exists() and CONFIG_PATH.exists():
+        return True
+    return False
+
+
 def ensure_backend_running(port: int) -> subprocess.Popen | None:
     """Start sonovel.exe if backend web port is not already listening."""
     if is_port_open("127.0.0.1", port):
@@ -1176,14 +1188,23 @@ def search_sonovel(backend_port: int, keyword: str) -> list[dict]:
     return items
 
 
-def run_unified_search(backend_port: int, keyword: str, scope: str) -> dict:
+def run_unified_search(
+    backend_port: int,
+    keyword: str,
+    scope: str,
+    sonovel_enabled: bool = True,
+) -> dict:
     """Run SoNovel and lncrawl searches concurrently according to selected scope."""
-    use_sonovel = scope in ("fast", "all", "sonovel")
+    want_sonovel = scope in ("fast", "all", "sonovel")
+    use_sonovel = want_sonovel and sonovel_enabled
     use_lncrawl = scope in ("fast", "all", "lncrawl_zh", "lncrawl_all")
     lncrawl_mode = "all" if scope in ("all", "lncrawl_all") else "zh"
 
     items: list[dict] = []
     errors: list[str] = []
+
+    if scope == "sonovel" and not sonovel_enabled:
+        errors.append("当前为 lncrawl 轻量模式（如 Termux 手机端），未启用 SoNovel 后端")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         f_sn = pool.submit(search_sonovel, backend_port, keyword) if use_sonovel else None
@@ -1214,7 +1235,7 @@ def run_unified_search(backend_port: int, keyword: str, scope: str) -> dict:
     return {"items": items, "errors": errors}
 
 
-def make_handler(backend_port: int) -> type[BaseHTTPRequestHandler]:
+def make_handler(backend_port: int, sonovel_enabled: bool = True) -> type[BaseHTTPRequestHandler]:
     """Create HTTP handler class bound to the backend SoNovel port."""
 
     class UnifiedUIHandler(BaseHTTPRequestHandler):
@@ -1352,7 +1373,7 @@ def make_handler(backend_port: int) -> type[BaseHTTPRequestHandler]:
                 if not kw:
                     self._send_json(400, {"code": 400, "message": "缺少搜索关键词"})
                     return
-                result = run_unified_search(backend_port, kw, scope)
+                result = run_unified_search(backend_port, kw, scope, sonovel_enabled=sonovel_enabled)
                 self._send_json(200, {"code": 200, "data": result})
                 return
 
@@ -1399,19 +1420,20 @@ def make_handler(backend_port: int) -> type[BaseHTTPRequestHandler]:
         def _handle_status(self) -> None:
             sn_ok = False
             sn_version = ""
-            try:
-                req = urllib.request.Request(f"http://127.0.0.1:{backend_port}/config", method="GET")
-                with urllib.request.urlopen(req, timeout=2) as resp:
-                    cfg = json.loads(resp.read().decode("utf-8"))
-                    sn_ok = True
-                    sn_version = str((cfg.get("data") or {}).get("version") or "")
-            except Exception:  # noqa: BLE001
-                pass
+            if sonovel_enabled:
+                try:
+                    req = urllib.request.Request(f"http://127.0.0.1:{backend_port}/config", method="GET")
+                    with urllib.request.urlopen(req, timeout=2) as resp:
+                        cfg = json.loads(resp.read().decode("utf-8"))
+                        sn_ok = True
+                        sn_version = str((cfg.get("data") or {}).get("version") or "")
+                except Exception:  # noqa: BLE001
+                    pass
 
             self._send_json(
                 200,
                 {
-                    "sonovel": {"ok": sn_ok, "version": sn_version},
+                    "sonovel": {"ok": sn_ok, "enabled": sonovel_enabled, "version": sn_version},
                     "lncrawl": LNCRAWL.status(),
                 },
             )
@@ -1442,6 +1464,19 @@ def make_handler(backend_port: int) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(data)
 
         def _proxy_sse(self) -> None:
+            if not sonovel_enabled:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                try:
+                    self.wfile.write(b": lncrawl-only mode\n\n")
+                    self.wfile.flush()
+                except OSError:
+                    pass
+                return
+
             conn = http.client.HTTPConnection("127.0.0.1", backend_port, timeout=300)
             try:
                 conn.request("GET", "/download-progress", headers={"Accept": "text/event-stream"})
@@ -1467,9 +1502,9 @@ def make_handler(backend_port: int) -> type[BaseHTTPRequestHandler]:
 
 
 class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
-    # On Windows, SO_REUSEADDR (Python's default allow_reuse_address=True) allows
-    # multiple processes to bind the same port; disable it so port conflicts fail loudly.
-    allow_reuse_address = False
+    # On Windows, SO_REUSEADDR allows multiple processes to bind the same port;
+    # on POSIX/Termux, allow reuse so quick widget restarts don't hit TIME_WAIT.
+    allow_reuse_address = os.name != "nt"
 
 
 def get_lan_ip() -> str | None:
@@ -1485,6 +1520,7 @@ def get_lan_ip() -> str | None:
 def main() -> int:
     explicit_port: int | None = None
     ui_host = UI_HOST
+    force_lncrawl_only = "--lncrawl-only" in sys.argv
     for i, arg in enumerate(sys.argv[1:], start=1):
         if arg.startswith("--port="):
             explicit_port = int(arg.split("=", 1)[1])
@@ -1495,22 +1531,28 @@ def main() -> int:
         elif arg == "--host" and i + 1 < len(sys.argv):
             ui_host = sys.argv[i + 1]
 
-    ensure_web_enabled(CONFIG_PATH)
     backend_port = read_web_port(CONFIG_PATH)
-    backend_proc = ensure_backend_running(backend_port)
+    sonovel_enabled = (not force_lncrawl_only) and is_sonovel_available(backend_port)
+    backend_proc: subprocess.Popen | None = None
+    if sonovel_enabled:
+        ensure_web_enabled(CONFIG_PATH)
+        backend_proc = ensure_backend_running(backend_port)
+    else:
+        print("[INFO] 未检测到本地 SoNovel 运行环境，已自动以 lncrawl 轻量模式启动（适用于 Termux/纯 Python 环境）。")
 
     # Warm up lncrawl source index in background so UI starts immediately.
     threading.Thread(target=LNCRAWL.initialize, daemon=True).start()
 
+    handler_cls = make_handler(backend_port, sonovel_enabled=sonovel_enabled)
     if explicit_port is not None:
         ui_port = explicit_port
-        server = ExclusiveThreadingHTTPServer((ui_host, ui_port), make_handler(backend_port))
+        server = ExclusiveThreadingHTTPServer((ui_host, ui_port), handler_cls)
     else:
         server = None
         ui_port = UI_PORT
         for candidate in range(UI_PORT, UI_PORT + 20):
             try:
-                server = ExclusiveThreadingHTTPServer((ui_host, candidate), make_handler(backend_port))
+                server = ExclusiveThreadingHTTPServer((ui_host, candidate), handler_cls)
                 ui_port = candidate
                 break
             except OSError:

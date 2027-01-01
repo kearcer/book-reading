@@ -1,22 +1,43 @@
-# Book Reading（聚合搜书 + 手机端下载 + 坚果云 WebDAV 同步）
+# Book Reading（聚合搜书 + 手机端按需运行 + 坚果云 WebDAV 同步）
 
-将 PC 端的 **SoNovel** 与 **lightnovel-crawler (`lncrawl`)** 聚合为一个统一的局域网搜书下载服务，并配套一个原生 **Android 客户端**，支持在手机上搜书、拉取电子书到手机 `Downloads/SoNovel`，以及自动上传到**坚果云 WebDAV** 指定目录（方便 Kindle / KOReader 等设备直接同步阅读）。
+支持两种运行方式，均配套原生 **Android 客户端**（下载到手机 `Downloads/SoNovel` 并自动同步至**坚果云 WebDAV** 指定目录）：
+
+1. **手机 Termux 按需运行（推荐，用时开、用完关，平时零占用）**：直接在手机 Termux 中运行 `simple_ui.py --lncrawl-only`，搭配 `Termux:Widget` 桌面小组件一键启停，无需一直开电脑。
+2. **PC 端局域网双引擎服务**：在电脑端同时聚合 **SoNovel** 与 **lightnovel-crawler (`lncrawl`)**，供浏览器和手机局域网连接使用。
 
 ## 目录结构
 
-- `pc-server/`：PC 端聚合搜书与下载服务
-  - `simple_ui.py`：统一 Web UI 与 HTTP API（默认监听 `0.0.0.0:8765`，同时支持浏览器使用与手机 App 局域网连接）
+- `pc-server/`：聚合搜书与下载服务（支持 Windows 双引擎 / Termux 纯 Python `lncrawl` 模式）
+  - `simple_ui.py`：统一 Web UI 与 HTTP API（支持 `--lncrawl-only`，无本地 SoNovel 时自动回退为 `lncrawl` 模式）
   - `start_ui.bat`：Windows 一键启动脚本
   - `requirements.txt`：Python 依赖（`lightnovel-crawler`）
+- `termux/`：手机 Termux 一键部署与桌面快捷方式脚本
+  - `install_termux.sh`：安装 Python/依赖、配置 `.venv`、生成 `~/.shortcuts` 桌面小组件脚本
+  - `start_server.sh`：后台拉起本机搜书服务（`127.0.0.1:8765`）并自动申请唤醒锁
+  - `stop_server.sh`：停止服务并释放唤醒锁，释放全部内存
 - `android-app/`：原生 Android 客户端（Kotlin + ViewBinding + OkHttp）
-  - 支持统一搜索（`SoNovel + lncrawl` 中文源 / 全量源）
-  - 支持导出 EPUB / TXT / PDF / HTML
+  - 默认连接 `http://127.0.0.1:8765`（本机 Termux），也支持一键切换为「局域网电脑」或「模拟器」
+  - 支持导出 EPUB / TXT（PC 双引擎支持 PDF / HTML）
   - 下载后自动保存到手机本地及 `Downloads/SoNovel`
   - 支持**坚果云 WebDAV** 测试连接、自动创建远端目录、下载后自动上传或本地手动上传
 
 ## 快速开始
 
-### 1. 启动 PC 端服务
+### 方案 A：手机 Termux 按需启动（零后台占用）
+
+1. 在手机安装 **Termux** 与 **Termux:Widget**（建议均从 F-Droid 或 GitHub Releases 安装同签名版本），并安装本仓库 Releases 中的 `BookReading-v*.apk`。
+2. 打开 Termux，执行一键安装脚本：
+   ```bash
+   pkg update -y && pkg install -y git
+   git clone https://github.com/kearcer/book-reading.git ~/book-reading
+   bash ~/book-reading/termux/install_termux.sh
+   ```
+3. 在手机桌面添加 **Termux:Widget** 小组件，即可看到两个快捷按钮：
+   - `BookReading-启动搜书服务.sh`（用时点一下，RAM 约占 50~150MB）
+   - `BookReading-关闭搜书服务.sh`（下完点一下，彻底释放内存，零后台占用）
+4. 打开 **SoNovel 搜书** App，直接搜书下载即可；如需下载章节数特别多的小说并切到后台，建议在系统设置中将 Termux 的省电策略设为 **「无限制」**。
+
+### 方案 B：启动 PC 端服务（双引擎）
 
 1. 准备 `SoNovel` 发行包解压到 `pc-server/SoNovel/`（需包含 `sonovel.exe` 与 `rules/`，可参考 `pc-server/SoNovel/config.ini.example`）。
 2. 创建虚拟环境并安装依赖：
