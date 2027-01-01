@@ -35,6 +35,7 @@ data class LocalBook(
 )
 
 data class AppSettings(
+    val useBuiltInEngine: Boolean,
     val serverUrl: String,
     val davUrl: String,
     val davUser: String,

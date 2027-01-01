@@ -8,6 +8,7 @@ class SettingsStore(context: Context) {
 
     fun load(): AppSettings {
         return AppSettings(
+            useBuiltInEngine = prefs.getBoolean(KEY_USE_BUILTIN, true),
             serverUrl = prefs.getString(KEY_SERVER_URL, DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL,
             davUrl = prefs.getString(KEY_DAV_URL, DEFAULT_DAV_URL) ?: DEFAULT_DAV_URL,
             davUser = prefs.getString(KEY_DAV_USER, "") ?: "",
@@ -17,8 +18,11 @@ class SettingsStore(context: Context) {
         )
     }
 
-    fun saveServerUrl(url: String) {
-        prefs.edit().putString(KEY_SERVER_URL, normalizeBaseUrl(url)).apply()
+    fun saveEngineMode(useBuiltIn: Boolean, serverUrl: String) {
+        prefs.edit()
+            .putBoolean(KEY_USE_BUILTIN, useBuiltIn)
+            .putString(KEY_SERVER_URL, normalizeBaseUrl(serverUrl))
+            .apply()
     }
 
     fun saveWebDav(
@@ -38,6 +42,7 @@ class SettingsStore(context: Context) {
     }
 
     companion object {
+        private const val KEY_USE_BUILTIN = "use_builtin_engine"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_DAV_URL = "dav_url"
         private const val KEY_DAV_USER = "dav_user"

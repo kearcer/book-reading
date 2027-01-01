@@ -57,7 +57,11 @@ class SearchResultAdapter(
         ) {
             val ctx = binding.root.context
             val isLncrawl = item.engine == "lncrawl"
-            binding.tvEngine.text = if (isLncrawl) "lncrawl" else "SoNovel"
+            binding.tvEngine.text = when (item.engine) {
+                "lncrawl" -> "lncrawl"
+                "native" -> "内置"
+                else -> "SoNovel"
+            }
             binding.tvEngine.setBackgroundColor(
                 ContextCompat.getColor(ctx, if (isLncrawl) R.color.lncrawl_bg else R.color.sonovel_bg)
             )

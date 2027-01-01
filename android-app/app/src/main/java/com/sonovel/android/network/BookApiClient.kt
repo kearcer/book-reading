@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.sonovel.android.engine.NativeBookEngine
+import com.sonovel.android.model.AppSettings
 import com.sonovel.android.model.BookSearchItem
 import com.sonovel.android.model.LocalBook
 import com.sonovel.android.model.SearchResponse
@@ -23,11 +25,15 @@ import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 
 class BookApiClient(private val context: Context) {
+    private val nativeEngine = NativeBookEngine(context)
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(180, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
+
+    fun builtInSourceCount(): Int = nativeEngine.sourceCount()
 
     fun localBooksDir(): File {
         return File(context.filesDir, "books").apply { mkdirs() }
@@ -68,7 +74,14 @@ class BookApiClient(private val context: Context) {
         }
     }
 
-    suspend fun search(baseUrl: String, keyword: String, scope: String): SearchResponse =
+    suspend fun search(settings: AppSettings, keyword: String, scope: String): SearchResponse {
+        if (settings.useBuiltInEngine) {
+            return nativeEngine.search(keyword)
+        }
+        return searchExternal(settings.serverUrl, keyword, scope)
+    }
+
+    private suspend fun searchExternal(baseUrl: String, keyword: String, scope: String): SearchResponse =
         withContext(Dispatchers.IO) {
             val url = "$baseUrl/api/search/unified?kw=${Uri.encode(keyword)}&scope=${Uri.encode(scope)}"
             val req = Request.Builder().url(url).get().build()
@@ -118,6 +131,13 @@ class BookApiClient(private val context: Context) {
         format: String,
         onProgress: suspend (message: String, current: Int, total: Int) -> Unit,
     ): File = withContext(Dispatchers.IO) {
+        if (item.engine == "native") {
+            val localFile = nativeEngine.downloadBook(item, localBooksDir(), format, onProgress)
+            exportToPublicDownloads(localFile)
+            onProgress("已保存到手机 Downloads/SoNovel", 100, 100)
+            return@withContext localFile
+        }
+
         val filename = if (item.engine == "lncrawl") {
             fetchViaLncrawl(baseUrl, item, format, onProgress)
         } else {

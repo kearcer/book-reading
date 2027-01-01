@@ -140,12 +140,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadSettingsIntoViews() {
         val s = settingsStore.load()
+        binding.swBuiltInEngine.isChecked = s.useBuiltInEngine
         binding.etServerUrl.setText(s.serverUrl)
         binding.etDavUrl.setText(s.davUrl)
         binding.etDavUser.setText(s.davUser)
         binding.etDavPass.setText(s.davPassword)
         binding.etDavPath.setText(s.davRemoteDir)
         binding.swAutoUpload.isChecked = s.autoUploadDav
+        updateEngineModeUi(s.useBuiltInEngine)
+    }
+
+    private fun updateEngineModeUi(useBuiltIn: Boolean) {
+        binding.externalServerBox.visibility = if (useBuiltIn) View.GONE else View.VISIBLE
+        binding.spScope.visibility = if (useBuiltIn) View.GONE else View.VISIBLE
+        if (useBuiltIn) {
+            binding.termuxBanner.visibility = View.GONE
+        }
     }
 
     private fun bindActions() {
@@ -159,14 +169,23 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.swBuiltInEngine.setOnCheckedChangeListener { _, isChecked ->
+            settingsStore.saveEngineMode(isChecked, binding.etServerUrl.text.toString())
+            updateEngineModeUi(isChecked)
+            checkServerStatus(showToast = false)
+        }
+
         binding.btnSaveServer.setOnClickListener {
-            settingsStore.saveServerUrl(binding.etServerUrl.text.toString())
+            settingsStore.saveEngineMode(
+                binding.swBuiltInEngine.isChecked,
+                binding.etServerUrl.text.toString(),
+            )
             checkServerStatus(showToast = true)
         }
 
         binding.btnPresetTermux.setOnClickListener {
             binding.etServerUrl.setText("http://127.0.0.1:8765")
-            settingsStore.saveServerUrl("http://127.0.0.1:8765")
+            settingsStore.saveEngineMode(false, "http://127.0.0.1:8765")
             checkServerStatus(showToast = true)
         }
 
@@ -178,7 +197,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnPresetEmulator.setOnClickListener {
             binding.etServerUrl.setText("http://10.0.2.2:8765")
-            settingsStore.saveServerUrl("http://10.0.2.2:8765")
+            settingsStore.saveEngineMode(false, "http://10.0.2.2:8765")
             checkServerStatus(showToast = true)
         }
 
@@ -237,7 +256,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkServerStatus(showToast: Boolean = false) {
-        val baseUrl = settingsStore.load().serverUrl
+        val settings = settingsStore.load()
+        if (settings.useBuiltInEngine) {
+            val count = apiClient.builtInSourceCount()
+            val summary = "内置引擎已就绪 · $count 个书源（免后台/免Termux）"
+            binding.tvHeaderStatus.text = summary
+            binding.termuxBanner.visibility = View.GONE
+            if (showToast) toast(summary)
+            return
+        }
+
+        val baseUrl = settings.serverUrl
         uiScope.launch {
             try {
                 val st = apiClient.getStatus(baseUrl)
@@ -266,13 +295,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val scope = scopeValues.getOrElse(binding.spScope.selectedItemPosition) { "fast" }
-        val baseUrl = settingsStore.load().serverUrl
+        val settings = settingsStore.load()
 
         uiScope.launch {
             binding.btnSearch.isEnabled = false
             setProgress(true, "正在搜书「$kw」...", 0, 0)
             try {
-                val resp = apiClient.search(baseUrl, kw, scope)
+                val resp = apiClient.search(settings, kw, scope)
                 searchAdapter.submitList(resp.items)
                 val errNote = if (resp.errors.isNotEmpty()) {
                     "（部分源异常: ${resp.errors.joinToString("; ")}）"

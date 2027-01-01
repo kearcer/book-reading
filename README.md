@@ -1,29 +1,27 @@
-# Book Reading（聚合搜书 + 手机端按需运行 + 坚果云 WebDAV 同步）
+# Book Reading（内置直连搜书 + 本地导出 + 坚果云 WebDAV 同步）
 
-支持两种运行方式，均配套原生 **Android 客户端**（下载到手机 `Downloads/SoNovel` 并自动同步至**坚果云 WebDAV** 指定目录）：
+**安装一个 APK 即可开箱即用**：手机端已内置完整书源解析引擎（OkHttp + Jsoup + Rhino）与纯 Kotlin EPUB/TXT 打包器，**无需安装 Termux，也无需后台常驻或开电脑**。下载电子书到手机 `Downloads/SoNovel` 后，可自动同步至**坚果云 WebDAV** 指定目录。
 
-1. **手机 Termux 按需运行（推荐，用时开、用完关，平时零占用）**：直接在手机 Termux 中运行 `simple_ui.py --lncrawl-only`，搭配 `Termux:Widget` 桌面小组件一键启停，无需一直开电脑。
-2. **PC 端局域网双引擎服务**：在电脑端同时聚合 **SoNovel** 与 **lightnovel-crawler (`lncrawl`)**，供浏览器和手机局域网连接使用。
+同时保留可选的外部服务模式（PC 端双引擎或 Termux `lncrawl`），在 App「本地书籍与坚果云」页签中可随时切换。
 
 ## 目录结构
 
-- `pc-server/`：聚合搜书与下载服务（支持 Windows 双引擎 / Termux 纯 Python `lncrawl` 模式）
-  - `simple_ui.py`：统一 Web UI 与 HTTP API（支持 `--lncrawl-only`，无本地 SoNovel 时自动回退为 `lncrawl` 模式）
-  - `start_ui.bat`：Windows 一键启动脚本
-  - `requirements.txt`：Python 依赖（`lightnovel-crawler`）
-- `termux/`：手机 Termux 一键部署与桌面快捷方式脚本
-  - `install_termux.sh`：安装 Python/依赖、配置 `.venv`、生成 `~/.shortcuts` 桌面小组件脚本
-  - `start_server.sh`：后台拉起本机搜书服务（`127.0.0.1:8765`）并自动申请唤醒锁
-  - `stop_server.sh`：停止服务并释放唤醒锁，释放全部内存
-- `android-app/`：原生 Android 客户端（Kotlin + ViewBinding + OkHttp）
-  - 默认连接 `http://127.0.0.1:8765`（本机 Termux），也支持一键切换为「局域网电脑」或「模拟器」
-  - 支持导出 EPUB / TXT（PC 双引擎支持 PDF / HTML）
-  - 下载后自动保存到手机本地及 `Downloads/SoNovel`
+- `android-app/`：原生 Android 客户端（Kotlin + ViewBinding + Jsoup + Rhino + OkHttp）
+  - **默认开启手机内置直连引擎**：内置 `assets/rules/main.json` 与 `rate-limit.json`，直接搜书、解析章节并生成标准 EPUB / TXT
+  - 支持下载后自动保存到手机 `Downloads/SoNovel`
   - 支持**坚果云 WebDAV** 测试连接、自动创建远端目录、下载后自动上传或本地手动上传
+- `pc-server/`：可选的 PC 端双引擎聚合服务（SoNovel + `lncrawl`）
+- `termux/`：可选的 Termux 按需运行脚本
 
 ## 快速开始
 
-### 方案 A：手机 Termux 按需启动（零后台占用）
+### 1. 直接安装手机端 App（推荐，零依赖）
+
+1. 从 [Releases](https://github.com/kearcer/book-reading/releases) 下载最新 `BookReading-v*.apk` 安装到手机。
+2. 打开 App 即可直接搜书并下载 EPUB / TXT。
+3. 如需自动同步到坚果云，在「本地书籍与坚果云」页签填写坚果云账号、网页端生成的**第三方应用密码**与目标目录（如 `Books/SoNovel`）。
+
+### 2. （可选）切换外部服务模式（Termux / PC 双引擎）
 
 1. 在手机安装 **Termux** 与 **Termux:Widget**（建议均从 F-Droid 或 GitHub Releases 安装同签名版本），并安装本仓库 Releases 中的 `BookReading-v*.apk`。
 2. 打开 Termux，执行一键安装脚本：
