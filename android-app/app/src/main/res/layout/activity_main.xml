@@ -289,7 +289,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="支持导入 SoNovel 标准 JSON / JSON5 书源（支持单条 {...} 或数组 [...]）"
+                    android:text="支持导入 SoNovel（JSON/JSON5）及阅读（Legado BookSource）格式书源（单条 {...} 或数组 [...]）"
                     android:textColor="@color/text_muted"
                     android:textSize="11sp" />
 

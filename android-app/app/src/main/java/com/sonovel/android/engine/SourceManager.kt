@@ -147,14 +147,38 @@ class SourceManager(private val context: Context) {
             var added = 0
             var updated = 0
             var skipped = 0
+            var rssSkipped = 0
+            val initialDisabledToAdd = mutableSetOf<String>()
 
             for (i in 0 until incoming.length()) {
-                val obj = incoming.optJSONObject(i)
-                if (obj == null || !isValidRuleObject(obj)) {
+                val rawObj = incoming.optJSONObject(i)
+                if (rawObj == null) {
                     skipped++
                     continue
                 }
-                val key = ruleKeyOf(obj)
+
+                if (LegadoRuleEngine.isRssSourceObject(rawObj)) {
+                    rssSkipped++
+                    skipped++
+                    continue
+                }
+
+                val (normalizedObj, initDisabled) = if (LegadoRuleEngine.isLegadoBookSource(rawObj) && !isValidRuleObject(rawObj)) {
+                    val converted = LegadoRuleEngine.convertBookSource(rawObj)
+                    if (converted == null) {
+                        skipped++
+                        continue
+                    }
+                    converted.canonicalJson to converted.initiallyDisabled
+                } else {
+                    if (!isValidRuleObject(rawObj)) {
+                        skipped++
+                        continue
+                    }
+                    rawObj to false
+                }
+
+                val key = ruleKeyOf(normalizedObj)
                 if (key.isBlank()) {
                     skipped++
                     continue
@@ -164,16 +188,31 @@ class SourceManager(private val context: Context) {
                 } else {
                     added++
                 }
-                byKey[key] = obj
+                if (initDisabled) {
+                    initialDisabledToAdd.add(key)
+                }
+                byKey[key] = normalizedObj
             }
 
             if (added == 0 && updated == 0) {
-                throw IllegalArgumentException("未发现有效的 SoNovel 书源规则（需包含 name/url 及 search.url/result/bookName）")
+                if (rssSkipped > 0) {
+                    throw IllegalArgumentException(
+                        "检测到阅读(Legado) RSS 网页书签（如 sourceName/sourceUrl），仅含网址导航、没有搜书与正文规则；请导入包含 bookSourceName 与 ruleSearch 的真实书源 JSON"
+                    )
+                }
+                throw IllegalArgumentException(
+                    "未发现有效书源规则（支持 SoNovel 格式或阅读 Legado BookSource 格式）"
+                )
             }
 
             val merged = JSONArray()
             byKey.values.forEach { merged.put(it) }
             customFile.writeText(merged.toString(2), Charsets.UTF_8)
+            if (initialDisabledToAdd.isNotEmpty()) {
+                val nextDisabled = getDisabledKeys().toMutableSet()
+                nextDisabled.addAll(initialDisabledToAdd)
+                prefs.edit().putStringSet(KEY_DISABLED, nextDisabled).apply()
+            }
             cachedRules = loadAllRules()
             return ImportResult(added = added, updated = updated, skipped = skipped)
         }
@@ -249,9 +288,13 @@ class SourceManager(private val context: Context) {
                 url = it.optString("url", ""),
                 method = it.optString("method", "get"),
                 data = it.optString("data", ""),
+                bodyTemplate = it.optString("bodyTemplate", ""),
+                charset = it.optString("charset", "UTF-8"),
+                headersJson = it.optString("headersJson", ""),
                 cookies = it.optString("cookies", ""),
                 result = it.optString("result", ""),
                 bookName = it.optString("bookName", ""),
+                bookUrl = it.optString("bookUrl", ""),
                 author = it.optString("author", ""),
                 latestChapter = it.optString("latestChapter", ""),
                 lastUpdateTime = it.optString("lastUpdateTime", ""),
@@ -270,6 +313,8 @@ class SourceManager(private val context: Context) {
             name = name,
             comment = obj.optString("comment", ""),
             isCustom = isCustom,
+            isLegado = obj.optString("engineFormat", "") == "legado",
+            headersJson = obj.optString("headersJson", ""),
             disabled = obj.optBoolean("disabled", false),
             search = search,
             book = BookRule(
@@ -283,9 +328,12 @@ class SourceManager(private val context: Context) {
             ),
             toc = TocRule(
                 url = tObj.optString("url", ""),
+                urlRule = tObj.optString("urlRule", ""),
                 baseUri = tObj.optString("baseUri", ""),
                 list = tObj.optString("list", ""),
                 item = tObj.optString("item", ""),
+                itemTitle = tObj.optString("itemTitle", ""),
+                itemUrl = tObj.optString("itemUrl", ""),
                 nextPage = tObj.optString("nextPage", ""),
                 isDesc = tObj.optBoolean("isDesc", false),
             ),
@@ -296,6 +344,7 @@ class SourceManager(private val context: Context) {
                 paragraphTag = cObj.optString("paragraphTag", ""),
                 filterTxt = cObj.optString("filterTxt", ""),
                 filterTag = cObj.optString("filterTag", ""),
+                replaceRegex = cObj.optString("replaceRegex", ""),
                 nextPage = cObj.optString("nextPage", ""),
                 nextPageInJs = cObj.optString("nextPageInJs", ""),
                 nextChapterLink = cObj.optString("nextChapterLink", ""),

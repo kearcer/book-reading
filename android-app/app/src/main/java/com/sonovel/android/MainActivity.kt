@@ -713,7 +713,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPasteImportDialog() {
         val input = EditText(this).apply {
-            hint = "在此粘贴 SoNovel JSON / JSON5 书源文本（[...] 或 {...}）"
+            hint = "在此粘贴 SoNovel 或阅读（Legado BookSource）书源 JSON 文本"
             minLines = 6
             maxLines = 12
             textSize = 13f
