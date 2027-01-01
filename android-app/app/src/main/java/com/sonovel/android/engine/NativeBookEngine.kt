@@ -151,7 +151,7 @@ class NativeBookEngine(private val context: Context) {
         val resolvedAuthor = extractField(bookDoc, rule.book.author, asHtml = false)
             .ifBlank { item.author }
             .ifBlank { "未知作者" }
-        val intro = extractField(bookDoc, rule.book.intro, asHtml = false)
+        val intro = runCatching { extractField(bookDoc, rule.book.intro, asHtml = false) }.getOrDefault("")
 
         val tocEntries = fetchToc(rule, bookUrl, bookDoc)
         if (tocEntries.isEmpty()) {
@@ -587,16 +587,16 @@ class NativeBookEngine(private val context: Context) {
 
         var value = ""
         if (selectorPart.isNotBlank()) {
-            val attrIdx = selectorPart.lastIndexOf('@')
-            if (attrIdx > 0) {
-                val css = selectorPart.substring(0, attrIdx).trim()
-                val attr = selectorPart.substring(attrIdx + 1).trim()
-                val el = root.selectFirst(css)
+            val attrMatch = Regex("""^(.*?)@([A-Za-z_][A-Za-z0-9_-]*)$""").matchEntire(selectorPart)
+            if (attrMatch != null) {
+                val css = attrMatch.groupValues[1].trim()
+                val attr = attrMatch.groupValues[2].trim()
+                val el = safeSelectElements(root, css).firstOrNull()
                 value = el?.attr(attr).orEmpty()
             } else if (selectorPart == "html") {
                 value = root.outerHtml()
             } else {
-                val els = root.select(selectorPart)
+                val els = safeSelectElements(root, selectorPart)
                 value = if (asHtml) els.outerHtml() else els.text()
             }
         }
@@ -607,11 +607,59 @@ class NativeBookEngine(private val context: Context) {
         }
     }
 
+    private fun safeSelectElements(root: Element, rawSelector: String): org.jsoup.select.Elements {
+        val sel = rawSelector.trim()
+        if (sel.isBlank()) return org.jsoup.select.Elements()
+
+        if (sel.startsWith("//") || sel.startsWith("./")) {
+            val converted = convertSimpleXpathToCss(sel) ?: return org.jsoup.select.Elements()
+            val (css, oneBasedIdx) = converted
+            val matched = runCatching { root.select(css) }.getOrNull() ?: return org.jsoup.select.Elements()
+            return if (oneBasedIdx != null && oneBasedIdx >= 1 && oneBasedIdx <= matched.size) {
+                org.jsoup.select.Elements(matched[oneBasedIdx - 1])
+            } else {
+                matched
+            }
+        }
+
+        return runCatching { root.select(sel) }.getOrDefault(org.jsoup.select.Elements())
+    }
+
+    private fun convertSimpleXpathToCss(xpath: String): Pair<String, Int?>? {
+        var working = xpath.trim().removePrefix(".//").removePrefix("//")
+        var indexFilter: Int? = null
+        val idxMatch = Regex("""\[(\d+)\]$""").find(working)
+        if (idxMatch != null) {
+            indexFilter = idxMatch.groupValues[1].toIntOrNull()
+            working = working.removeRange(idxMatch.range)
+        }
+        val parts = working.split('/').filter { it.isNotBlank() }
+        if (parts.isEmpty()) return null
+
+        val cssParts = parts.map { part ->
+            val tag = part.substringBefore('[').ifBlank { "*" }
+            var attrs = ""
+            Regex("""\[@([A-Za-z0-9_-]+)=['"]([^'"]+)['"]\]""").findAll(part).forEach { m ->
+                val attrName = m.groupValues[1]
+                val attrVal = m.groupValues[2].trim()
+                attrs += when (attrName) {
+                    "class" -> attrVal.split(Regex("\\s+")).filter { it.isNotBlank() }.joinToString("") { ".$it" }
+                    "id" -> "#$attrVal"
+                    else -> "[$attrName=\"$attrVal\"]"
+                }
+            }
+            "$tag$attrs"
+        }
+        return cssParts.joinToString(" > ") to indexFilter
+    }
+
     private fun selectFirstIgnoringScript(root: Element, expr: String): Element? {
         if (expr.isBlank()) return null
-        val selector = expr.substringBefore("@js:").substringBefore("@java:").substringBefore("@").trim()
+        val noChain = expr.substringBefore("@js:").substringBefore("@java:").trim()
+        val selector = Regex("""^(.*?)@[A-Za-z_][A-Za-z0-9_-]*$""").matchEntire(noChain)
+            ?.groupValues?.get(1)?.trim() ?: noChain
         if (selector.isBlank() || selector == "html") return null
-        return root.selectFirst(selector)
+        return safeSelectElements(root, selector).firstOrNull()
     }
 
     private fun evaluateRuleChain(
@@ -654,6 +702,13 @@ class NativeBookEngine(private val context: Context) {
         return try {
             cx.optimizationLevel = -1
             val scope = cx.initStandardObjects()
+            cx.evaluateString(
+                scope,
+                "if (!String.prototype.replaceAll) { String.prototype.replaceAll = function(s, r) { return this.split(s).join(r); }; }",
+                "polyfill",
+                1,
+                null,
+            )
             ScriptableObject.putProperty(scope, "r", input)
             val result = cx.evaluateString(scope, script, "rule", 1, null)
             val updated = ScriptableObject.getProperty(scope, "r")
