@@ -4,6 +4,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.sonovel.android.R
 import com.sonovel.android.databinding.ItemBookResultBinding
@@ -24,9 +25,23 @@ class SearchResultAdapter(
     private var busy = false
 
     fun submitList(newItems: List<BookSearchItem>) {
+        val oldList = items.toList()
+        val nextList = newItems.toList()
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = oldList.size
+            override fun getNewListSize(): Int = nextList.size
+            override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean {
+                val a = oldList[oldPos]
+                val b = nextList[newPos]
+                return a.url == b.url && a.sourceName == b.sourceName
+            }
+            override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean {
+                return oldList[oldPos] == nextList[newPos]
+            }
+        })
         items.clear()
-        items.addAll(newItems)
-        notifyDataSetChanged()
+        items.addAll(nextList)
+        diff.dispatchUpdatesTo(this)
     }
 
     fun setBusy(isBusy: Boolean) {

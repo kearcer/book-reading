@@ -4,15 +4,19 @@ import android.content.Context
 import android.util.Base64
 import com.sonovel.android.model.BookSearchItem
 import com.sonovel.android.model.SearchResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.FormBody
@@ -33,8 +37,10 @@ import java.io.File
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.Charset
+import java.util.Collections
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.regex.Pattern
 
 /**
@@ -62,44 +68,96 @@ class NativeBookEngine(
 
     fun sourceCount(): Int = sourceManager.getActiveSearchRules().size
 
-    suspend fun search(keyword: String): SearchResponse = withContext(Dispatchers.IO) {
+    suspend fun search(
+        keyword: String,
+        onPartialUpdate: (suspend (items: List<BookSearchItem>, completedSources: Int, totalSources: Int, errors: List<String>) -> Unit)? = null,
+    ): SearchResponse = withContext(Dispatchers.IO) {
         val activeRules = sourceManager.getActiveSearchRules()
-        val gate = Semaphore(14)
+        val totalSources = activeRules.size
+        val gate = Semaphore(16)
         val errors = mutableListOf<String>()
-
-        val rawResults = coroutineScope {
-            activeRules.map { rule ->
-                async {
-                    gate.withPermit {
-                        withTimeoutOrNull(9_500L) {
-                            runCatching { searchSingleSource(rule, keyword) }
-                                .onFailure { err ->
-                                    synchronized(errors) {
-                                        errors.add("${rule.name}: ${err.message ?: "请求失败"}")
-                                    }
-                                }
-                                .getOrDefault(emptyList())
-                        } ?: run {
-                            synchronized(errors) { errors.add("${rule.name}: 搜索超时") }
-                            emptyList()
-                        }
-                    }
-                }
-            }.awaitAll().flatten()
-        }
+        val scoredResults = mutableListOf<Pair<BookSearchItem, Int>>()
+        val completedCount = AtomicInteger(0)
+        val lastEmitMs = AtomicLong(0L)
+        val emitLock = Any()
+        val activeSearchCalls = Collections.synchronizedSet(HashSet<Call>())
 
         val tokens = keyword.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
         val kwLower = keyword.trim().lowercase()
 
-        val filtered = rawResults.mapNotNull { item ->
-            val score = matchScore(item.bookName, item.author, kwLower, tokens)
-            if (score > 0) item to score else null
-        }.sortedWith(
-            compareByDescending<Pair<BookSearchItem, Int>> { it.second }
-                .thenBy { it.first.bookName.length }
-        ).map { it.first }
+        fun sortedSnapshot(): Pair<List<BookSearchItem>, List<String>> {
+            synchronized(emitLock) {
+                val sorted = scoredResults
+                    .sortedWith(
+                        compareByDescending<Pair<BookSearchItem, Int>> { it.second }
+                            .thenBy { it.first.bookName.length }
+                    )
+                    .map { it.first }
+                return sorted to errors.take(4)
+            }
+        }
 
-        SearchResponse(items = filtered, errors = errors.take(4))
+        try {
+            coroutineScope {
+                activeRules.map { rule ->
+                    async {
+                        gate.withPermit {
+                            coroutineContext.ensureActive()
+                            val matchedForSource = try {
+                                withTimeoutOrNull(9_500L) {
+                                    searchSingleSource(rule, keyword, activeSearchCalls)
+                                } ?: run {
+                                    synchronized(emitLock) { errors.add("${rule.name}: 搜索超时") }
+                                    emptyList()
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (err: Throwable) {
+                                synchronized(emitLock) {
+                                    errors.add("${rule.name}: ${err.message ?: "请求失败"}")
+                                }
+                                emptyList()
+                            }
+
+                            val scored = matchedForSource.mapNotNull { item ->
+                                val score = matchScore(item.bookName, item.author, kwLower, tokens)
+                                if (score > 0) item to score else null
+                            }
+
+                            var hadFirstBatch = false
+                            synchronized(emitLock) {
+                                if (scored.isNotEmpty()) {
+                                    hadFirstBatch = scoredResults.isEmpty()
+                                    scoredResults.addAll(scored)
+                                }
+                            }
+
+                            val done = completedCount.incrementAndGet()
+                            if (onPartialUpdate != null && coroutineContext.isActive) {
+                                val now = System.currentTimeMillis()
+                                val prev = lastEmitMs.get()
+                                val shouldEmit = hadFirstBatch ||
+                                    done == totalSources ||
+                                    (scored.isNotEmpty() && now - prev >= 120L) ||
+                                    (done % 8 == 0 && now - prev >= 200L)
+                                if (shouldEmit && (hadFirstBatch || done == totalSources || lastEmitMs.compareAndSet(prev, now))) {
+                                    if (hadFirstBatch || done == totalSources) lastEmitMs.set(now)
+                                    val (itemsSnap, errSnap) = sortedSnapshot()
+                                    onPartialUpdate(itemsSnap, done, totalSources, errSnap)
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        } finally {
+            activeSearchCalls.toList().forEach { call ->
+                runCatching { call.cancel() }
+            }
+        }
+
+        val (finalItems, finalErrors) = sortedSnapshot()
+        SearchResponse(items = finalItems, errors = finalErrors)
     }
 
     private fun matchScore(
@@ -230,9 +288,13 @@ class NativeBookEngine(
         outFile
     }
 
-    private fun searchSingleSource(rule: SourceRule, keyword: String): List<BookSearchItem> {
+    private fun searchSingleSource(
+        rule: SourceRule,
+        keyword: String,
+        activeCalls: MutableSet<Call>? = null,
+    ): List<BookSearchItem> {
         if (rule.isLegado) {
-            return searchLegadoSource(rule, keyword)
+            return searchLegadoSource(rule, keyword, activeCalls)
         }
 
         val search = rule.search ?: return emptyList()
@@ -246,6 +308,7 @@ class NativeBookEngine(
                 timeoutSec = search.timeoutSec,
                 charsetName = search.charset,
                 headersJson = search.headersJson,
+                activeCalls = activeCalls,
             )
         } else {
             val encodedKw = URLEncoder.encode(keyword, resolveCharsetName(search.charset))
@@ -256,6 +319,7 @@ class NativeBookEngine(
                 cookies = search.cookies,
                 headersJson = search.headersJson,
                 timeoutSec = search.timeoutSec,
+                activeCalls = activeCalls,
             )
         }
 
@@ -300,7 +364,11 @@ class NativeBookEngine(
         return out
     }
 
-    private fun searchLegadoSource(rule: SourceRule, keyword: String): List<BookSearchItem> {
+    private fun searchLegadoSource(
+        rule: SourceRule,
+        keyword: String,
+        activeCalls: MutableSet<Call>? = null,
+    ): List<BookSearchItem> {
         val search = rule.search ?: return emptyList()
         val encCharset = resolveCharsetName(search.charset)
         val encodedKw = URLEncoder.encode(keyword, encCharset)
@@ -318,6 +386,7 @@ class NativeBookEngine(
                 referer = rule.url,
                 headersJson = search.headersJson.ifBlank { rule.headersJson },
                 timeoutSec = search.timeoutSec,
+                activeCalls = activeCalls,
             )
         } else {
             fetchHtmlWithFinalUrl(
@@ -326,6 +395,7 @@ class NativeBookEngine(
                 cookies = search.cookies,
                 headersJson = search.headersJson.ifBlank { rule.headersJson },
                 timeoutSec = search.timeoutSec,
+                activeCalls = activeCalls,
             )
         }
 
@@ -796,6 +866,7 @@ class NativeBookEngine(
         timeoutSec: Long,
         charsetName: String = "UTF-8",
         headersJson: String = "",
+        activeCalls: MutableSet<Call>? = null,
     ): Pair<String, String> {
         val postCharset = resolveCharsetObj(charsetName)
         val formBuilder = FormBody.Builder(postCharset)
@@ -822,17 +893,7 @@ class NativeBookEngine(
             reqBuilder.header("Cookie", formatCookieHeader(cookies))
         }
 
-        val callClient = if (timeoutSec != 20L) {
-            client.newBuilder().readTimeout(timeoutSec, TimeUnit.SECONDS).build()
-        } else {
-            client
-        }
-
-        callClient.newCall(reqBuilder.build()).execute().use { resp ->
-            val finalUrl = resp.request.url.toString()
-            val bytes = resp.body?.bytes() ?: ByteArray(0)
-            return decodeHtmlBytes(bytes, resp.header("Content-Type")) to finalUrl
-        }
+        return executeHttpCall(reqBuilder.build(), timeoutSec, activeCalls, throwOnHttpError = false)
     }
 
     private fun postLegadoSearchWithFinalUrl(
@@ -843,6 +904,7 @@ class NativeBookEngine(
         referer: String,
         headersJson: String,
         timeoutSec: Long,
+        activeCalls: MutableSet<Call>? = null,
     ): Pair<String, String> {
         val trimmed = bodyTemplate.trim()
         val requestBody = if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
@@ -867,20 +929,7 @@ class NativeBookEngine(
             .post(requestBody)
         applyHeadersJson(reqBuilder, headersJson)
 
-        val callClient = if (timeoutSec != 20L) {
-            client.newBuilder().readTimeout(timeoutSec, TimeUnit.SECONDS).build()
-        } else {
-            client
-        }
-
-        callClient.newCall(reqBuilder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("HTTP ${resp.code}")
-            }
-            val finalUrl = resp.request.url.toString()
-            val bytes = resp.body?.bytes() ?: ByteArray(0)
-            return decodeHtmlBytes(bytes, resp.header("Content-Type")) to finalUrl
-        }
+        return executeHttpCall(reqBuilder.build(), timeoutSec, activeCalls, throwOnHttpError = true)
     }
 
     private fun fetchHtml(
@@ -899,6 +948,7 @@ class NativeBookEngine(
         cookies: String = "",
         headersJson: String = "",
         timeoutSec: Long = 18L,
+        activeCalls: MutableSet<Call>? = null,
     ): Pair<String, String> {
         val reqBuilder = Request.Builder()
             .url(url)
@@ -911,19 +961,33 @@ class NativeBookEngine(
             reqBuilder.header("Cookie", formatCookieHeader(cookies))
         }
 
+        return executeHttpCall(reqBuilder.build(), timeoutSec, activeCalls, throwOnHttpError = true)
+    }
+
+    private fun executeHttpCall(
+        request: Request,
+        timeoutSec: Long,
+        activeCalls: MutableSet<Call>?,
+        throwOnHttpError: Boolean,
+    ): Pair<String, String> {
         val callClient = if (timeoutSec != 20L) {
             client.newBuilder().readTimeout(timeoutSec, TimeUnit.SECONDS).build()
         } else {
             client
         }
-
-        callClient.newCall(reqBuilder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("HTTP ${resp.code}")
+        val call = callClient.newCall(request)
+        activeCalls?.add(call)
+        try {
+            call.execute().use { resp ->
+                if (throwOnHttpError && !resp.isSuccessful) {
+                    throw IllegalStateException("HTTP ${resp.code}")
+                }
+                val finalUrl = resp.request.url.toString()
+                val bytes = resp.body?.bytes() ?: ByteArray(0)
+                return decodeHtmlBytes(bytes, resp.header("Content-Type")) to finalUrl
             }
-            val finalUrl = resp.request.url.toString()
-            val bytes = resp.body?.bytes() ?: ByteArray(0)
-            return decodeHtmlBytes(bytes, resp.header("Content-Type")) to finalUrl
+        } finally {
+            activeCalls?.remove(call)
         }
     }
 

@@ -35,10 +35,13 @@ import com.sonovel.android.network.WebDavUploader
 import com.sonovel.android.ui.BookSourceAdapter
 import com.sonovel.android.ui.LocalBookAdapter
 import com.sonovel.android.ui.SearchResultAdapter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -58,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var localAdapter: LocalBookAdapter
     private var allSearchResults: List<BookSearchItem> = emptyList()
     private var lastSearchErrorNote: String = ""
+    private var activeSearchJob: Job? = null
 
     private val scopeValues = listOf("fast", "all", "sonovel", "lncrawl_zh", "lncrawl_all")
     private val scopeLabels = listOf(
@@ -217,7 +221,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindActions() {
-        binding.btnSearch.setOnClickListener { performSearch() }
+        binding.btnSearch.setOnClickListener {
+            if (activeSearchJob?.isActive == true) {
+                stopActiveSearch("已停止继续检索")
+                setProgress(false)
+            } else {
+                performSearch()
+            }
+        }
         binding.etKeyword.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEARCH) {
                 performSearch()
@@ -401,36 +412,90 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun stopActiveSearch(note: String? = null) {
+        val job = activeSearchJob
+        activeSearchJob = null
+        job?.cancel()
+        binding.btnSearch.text = "搜书"
+        if (!note.isNullOrBlank()) {
+            lastSearchErrorNote = if (lastSearchErrorNote.isBlank()) {
+                "（$note）"
+            } else {
+                "$lastSearchErrorNote · $note"
+            }
+            applyResultFilter()
+        }
+    }
+
     private fun performSearch() {
         val kw = binding.etKeyword.text.toString().trim()
         if (kw.isEmpty()) {
             toast("请输入书名或作者")
             return
         }
+        stopActiveSearch()
+
         val scope = scopeValues.getOrElse(binding.spScope.selectedItemPosition) { "fast" }
         val settings = settingsStore.load()
 
-        uiScope.launch {
-            binding.btnSearch.isEnabled = false
-            setProgress(true, "正在搜书「$kw」...", 0, 0)
+        allSearchResults = emptyList()
+        lastSearchErrorNote = ""
+        binding.etResultFilter.setText("")
+        binding.resultFilterBar.visibility = View.GONE
+        searchAdapter.submitList(emptyList())
+        binding.tvResultSummary.text = "正在并发搜书「$kw」..."
+
+        var searchJobRef: Job? = null
+        searchJobRef = uiScope.launch {
+            binding.btnSearch.text = "停止"
+            setProgress(true, "正在并发搜书「$kw」...", 0, 0)
             try {
-                val resp = apiClient.search(settings, kw, scope)
-                allSearchResults = resp.items
-                lastSearchErrorNote = if (resp.errors.isNotEmpty()) {
-                    "（部分源异常: ${resp.errors.joinToString("; ")}）"
-                } else {
-                    ""
+                val resp = apiClient.search(settings, kw, scope) { partialItems, done, total, partialErrors ->
+                    withContext(Dispatchers.Main) {
+                        if (!isActive || activeSearchJob !== searchJobRef) return@withContext
+                        allSearchResults = partialItems
+                        lastSearchErrorNote = if (partialErrors.isNotEmpty()) {
+                            "（部分源异常: ${partialErrors.joinToString("; ")}）"
+                        } else {
+                            ""
+                        }
+                        if (allSearchResults.isNotEmpty() && binding.resultFilterBar.visibility != View.VISIBLE) {
+                            binding.resultFilterBar.visibility = View.VISIBLE
+                        }
+                        applyResultFilter()
+                        setProgress(
+                            true,
+                            "正在搜书（已完成 $done/$total 源 · 已出 ${partialItems.size} 条）",
+                            done,
+                            total,
+                        )
+                    }
                 }
-                binding.etResultFilter.setText("")
-                binding.resultFilterBar.visibility = if (allSearchResults.isNotEmpty()) View.VISIBLE else View.GONE
-                applyResultFilter()
+                if (activeSearchJob === searchJobRef) {
+                    allSearchResults = resp.items
+                    lastSearchErrorNote = if (resp.errors.isNotEmpty()) {
+                        "（部分源异常: ${resp.errors.joinToString("; ")}）"
+                    } else {
+                        ""
+                    }
+                    binding.resultFilterBar.visibility = if (allSearchResults.isNotEmpty()) View.VISIBLE else View.GONE
+                    applyResultFilter()
+                }
+            } catch (_: CancellationException) {
+                // Stopped intentionally by user starting download, clicking stop, or starting a new search.
             } catch (e: Exception) {
-                toast("搜索失败：${e.message}")
+                if (activeSearchJob === searchJobRef) {
+                    toast("搜索失败：${e.message}")
+                }
             } finally {
-                binding.btnSearch.isEnabled = true
-                setProgress(false)
+                if (activeSearchJob === searchJobRef) {
+                    activeSearchJob = null
+                    binding.btnSearch.text = "搜书"
+                    setProgress(false)
+                }
             }
         }
+        activeSearchJob = searchJobRef
     }
 
     private fun applyResultFilter() {
@@ -464,6 +529,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startDownloadAndSync(item: BookSearchItem) {
+        if (activeSearchJob?.isActive == true) {
+            stopActiveSearch("已点开下载，停止继续检索")
+        }
         val settings = settingsStore.load()
         val fmt = formatValues.getOrElse(binding.spFormat.selectedItemPosition) { "epub" }
 

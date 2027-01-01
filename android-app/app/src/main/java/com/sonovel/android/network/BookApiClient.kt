@@ -76,9 +76,14 @@ class BookApiClient(private val context: Context) {
         }
     }
 
-    suspend fun search(settings: AppSettings, keyword: String, scope: String): SearchResponse {
+    suspend fun search(
+        settings: AppSettings,
+        keyword: String,
+        scope: String,
+        onPartialUpdate: (suspend (items: List<BookSearchItem>, completedSources: Int, totalSources: Int, errors: List<String>) -> Unit)? = null,
+    ): SearchResponse {
         if (settings.useBuiltInEngine) {
-            return nativeEngine.search(keyword)
+            return nativeEngine.search(keyword, onPartialUpdate)
         }
         return searchExternal(settings.serverUrl, keyword, scope)
     }
