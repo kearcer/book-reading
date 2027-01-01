@@ -12,6 +12,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -37,10 +40,17 @@ import java.util.regex.Pattern
  */
 class NativeBookEngine(private val context: Context) {
 
+    private val dispatcher = Dispatcher().apply {
+        maxRequests = 48
+        maxRequestsPerHost = 16
+    }
+
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .dispatcher(dispatcher)
+        .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -50,35 +60,73 @@ class NativeBookEngine(private val context: Context) {
 
     suspend fun search(keyword: String): SearchResponse = withContext(Dispatchers.IO) {
         val activeRules = rules.filter { !it.disabled && it.search != null && !it.search.disabled }
-        val gate = Semaphore(6)
+        val gate = Semaphore(14)
         val errors = mutableListOf<String>()
 
-        val results = coroutineScope {
+        val rawResults = coroutineScope {
             activeRules.map { rule ->
                 async {
                     gate.withPermit {
-                        runCatching { searchSingleSource(rule, keyword) }
-                            .onFailure { err ->
-                                synchronized(errors) {
-                                    errors.add("${rule.name}: ${err.message ?: "请求失败"}")
+                        withTimeoutOrNull(9_500L) {
+                            runCatching { searchSingleSource(rule, keyword) }
+                                .onFailure { err ->
+                                    synchronized(errors) {
+                                        errors.add("${rule.name}: ${err.message ?: "请求失败"}")
+                                    }
                                 }
-                            }
-                            .getOrDefault(emptyList())
+                                .getOrDefault(emptyList())
+                        } ?: run {
+                            synchronized(errors) { errors.add("${rule.name}: 搜索超时") }
+                            emptyList()
+                        }
                     }
                 }
             }.awaitAll().flatten()
         }
 
+        val tokens = keyword.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
         val kwLower = keyword.trim().lowercase()
-        val sorted = results.sortedWith(
-            compareBy<BookSearchItem>(
-                { if (it.bookName.trim().lowercase() == kwLower) 0 else 1 },
-                { if (it.bookName.trim().lowercase().contains(kwLower)) 0 else 1 },
-                { it.bookName.length },
-            )
-        )
 
-        SearchResponse(items = sorted, errors = errors.take(4))
+        val filtered = rawResults.mapNotNull { item ->
+            val score = matchScore(item.bookName, item.author, kwLower, tokens)
+            if (score > 0) item to score else null
+        }.sortedWith(
+            compareByDescending<Pair<BookSearchItem, Int>> { it.second }
+                .thenBy { it.first.bookName.length }
+        ).map { it.first }
+
+        SearchResponse(items = filtered, errors = errors.take(4))
+    }
+
+    private fun matchScore(
+        bookName: String,
+        author: String,
+        kwLower: String,
+        tokens: List<String>,
+    ): Int {
+        val title = bookName.trim().lowercase()
+        val auth = author.trim().lowercase()
+        if (title.isBlank()) return 0
+
+        if (title == kwLower) return 1000
+        if (auth == kwLower) return 900
+        if (title.contains(kwLower)) return 800
+        if (auth.contains(kwLower)) return 700
+
+        val combined = "$title $auth"
+        if (tokens.size > 1 && tokens.all { combined.contains(it) }) {
+            return 600
+        }
+        if (tokens.any { it.length >= 2 && (title.contains(it) || auth.contains(it)) }) {
+            return 450
+        }
+
+        val titleChars = kwLower.toSet().filter { !it.isWhitespace() }
+        if (titleChars.isEmpty()) return 0
+        val overlapTitle = titleChars.count { title.contains(it) }.toDouble() / titleChars.size
+        val overlapAuth = titleChars.count { auth.contains(it) }.toDouble() / titleChars.size
+        val bestOverlap = maxOf(overlapTitle, overlapAuth)
+        return if (bestOverlap >= 0.55) (bestOverlap * 300).toInt() else 0
     }
 
     suspend fun downloadBook(
@@ -113,20 +161,25 @@ class NativeBookEngine(private val context: Context) {
         val total = tocEntries.size
         onProgress("《$resolvedBookName》共 $total 章，开始下载...", 0, total)
 
-        val concurrency = rule.crawl.concurrency.coerceIn(1, 6)
+        val concurrency = rule.crawl.concurrency.coerceIn(2, 12)
         val gate = Semaphore(concurrency)
         val completed = AtomicInteger(0)
+        val perRequestDelay = when {
+            rule.crawl.minIntervalMs <= 100L -> 0L
+            rule.crawl.minIntervalMs <= 400L -> 50L
+            else -> rule.crawl.minIntervalMs.coerceAtMost(500L)
+        }
 
         val chapters = coroutineScope {
             tocEntries.map { entry ->
                 async {
                     gate.withPermit {
-                        if (rule.crawl.minIntervalMs > 0) {
-                            delay(rule.crawl.minIntervalMs.coerceAtMost(800))
+                        if (perRequestDelay > 0L) {
+                            delay(perRequestDelay)
                         }
                         val content = fetchChapterWithRetry(rule, entry, tocEntries)
                         val done = completed.incrementAndGet()
-                        if (done == total || done % 5 == 0) {
+                        if (done == total || done % 10 == 0) {
                             onProgress("正在下载《$resolvedBookName》...", done, total)
                         }
                         content
@@ -171,9 +224,9 @@ class NativeBookEngine(private val context: Context) {
             val bookName = extractElementField(row, search.bookName)
             if (bookName.isBlank()) continue
 
-            val href = nameEl?.attr("href").orEmpty().ifBlank {
-                row.selectFirst("a")?.attr("href").orEmpty()
-            }
+            val href = nameEl?.attr("href").orEmpty()
+                .ifBlank { if (row.tagName() == "a") row.attr("href") else "" }
+                .ifBlank { row.selectFirst("a")?.attr("href").orEmpty() }
             val fullUrl = resolveUrl(search.url, href)
             if (fullUrl.isBlank()) continue
 
@@ -642,7 +695,7 @@ class NativeBookEngine(private val context: Context) {
 
     private fun loadBundledRules(): List<SourceRule> {
         val list = mutableListOf<SourceRule>()
-        val files = listOf("rules/main.json", "rules/rate-limit.json")
+        val files = listOf("rules/extra.json", "rules/main.json", "rules/rate-limit.json")
         var nextId = 1
         for (assetPath in files) {
             val jsonText = runCatching {

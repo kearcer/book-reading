@@ -667,6 +667,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <div class="section-header">
         <h2>搜索结果 <span id="resultCount" style="color:var(--muted);font-weight:400;font-size:13px;"></span></h2>
         <div class="filter-pills">
+          <input id="resultFilterInput" type="text" placeholder="按书名/作者筛选..." style="padding:4px 10px;font-size:12px;border:1px solid var(--border);border-radius:999px;outline:none;">
           <button type="button" class="pill active" data-filter="all">全部</button>
           <button type="button" class="pill" data-filter="sonovel">SoNovel</button>
           <button type="button" class="pill" data-filter="lncrawl">lncrawl</button>
@@ -706,6 +707,7 @@ HTML_PAGE = """<!DOCTYPE html>
     const searchForm = document.getElementById('searchForm');
     const resultsWrap = document.getElementById('resultsWrap');
     const resultCount = document.getElementById('resultCount');
+    const resultFilterInput = document.getElementById('resultFilterInput');
     const localBooksWrap = document.getElementById('localBooksWrap');
     const refreshBooksBtn = document.getElementById('refreshBooksBtn');
     const progressBox = document.getElementById('progressBox');
@@ -804,10 +806,19 @@ HTML_PAGE = """<!DOCTYPE html>
       });
     });
 
+    resultFilterInput.addEventListener('input', renderResults);
+
     function renderResults() {
+      const filterText = (resultFilterInput.value || '').trim().toLowerCase();
+      const filterTokens = filterText ? filterText.split(/\\s+/).filter(Boolean) : [];
       const visible = state.books
         .map((item, idx) => ({ item, idx }))
-        .filter(({ item }) => state.filter === 'all' || item.engine === state.filter);
+        .filter(({ item }) => {
+          if (state.filter !== 'all' && item.engine !== state.filter) return false;
+          if (!filterTokens.length) return true;
+          const combined = `${item.bookName || ''} ${item.author || ''}`.toLowerCase();
+          return filterTokens.every(t => combined.includes(t));
+        });
 
       const snCount = state.books.filter(b => b.engine === 'sonovel').length;
       const lnCount = state.books.filter(b => b.engine === 'lncrawl').length;
@@ -1226,10 +1237,14 @@ def run_unified_search(
 
     def sort_key(item: dict) -> tuple[int, float, int]:
         title = str(item.get("bookName") or "").strip().lower()
-        exact_miss = 0 if kw_lower in title else 1
-        ratio = SequenceMatcher(None, kw_lower, title).ratio()
+        author = str(item.get("author") or "").strip().lower()
+        in_title_or_author = 0 if (kw_lower in title or kw_lower in author) else 1
+        ratio = max(
+            SequenceMatcher(None, kw_lower, title).ratio(),
+            SequenceMatcher(None, kw_lower, author).ratio(),
+        )
         engine_order = 0 if item.get("engine") == "sonovel" else 1
-        return (exact_miss, -ratio, engine_order)
+        return (in_title_or_author, -ratio, engine_order)
 
     items.sort(key=sort_key)
     return {"items": items, "errors": errors}

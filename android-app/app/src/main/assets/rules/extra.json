@@ -1,0 +1,38 @@
+[
+  {
+    "url": "https://book.qq.com/",
+    "name": "QQ阅读(公开/试读)",
+    "comment": "支持出版图书与网文检索（如《所罗门的伪证》），仅抓取免费公开章节",
+    "search": {
+      "url": "https://book.qq.com/so/%s",
+      "method": "get",
+      "result": "a.wrap[href*='/book-detail/']",
+      "bookName": "h4.title",
+      "author": "p.other a[href*='/book-writer/']",
+      "latestChapter": "p.other > span",
+      "timeout": 10
+    },
+    "book": {
+      "bookName": "meta[property=\"og:novel:book_name\"]@content",
+      "author": "meta[property=\"og:novel:author\"]@content",
+      "intro": "meta[property=\"og:description\"]@content"
+    },
+    "toc": {
+      "item": "ul.book-dir ~ ul.book-dir li:not(:has(.lock)) a[href*='/book-read/']"
+    },
+    "chapter": {
+      "title": "h1",
+      "content": "#article p",
+      "paragraphTagClosed": true,
+      "filterTxt": "",
+      "filterTag": "script"
+    },
+    "crawl": {
+      "concurrency": 10,
+      "minInterval": 40,
+      "maxInterval": 100,
+      "maxAttempts": 2,
+      "retryMinInterval": 800
+    }
+  }
+]

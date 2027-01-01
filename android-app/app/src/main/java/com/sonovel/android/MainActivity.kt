@@ -7,8 +7,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -48,6 +51,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var searchAdapter: SearchResultAdapter
     private lateinit var localAdapter: LocalBookAdapter
+    private var allSearchResults: List<BookSearchItem> = emptyList()
+    private var lastSearchErrorNote: String = ""
 
     private val scopeValues = listOf("fast", "all", "sonovel", "lncrawl_zh", "lncrawl_all")
     private val scopeLabels = listOf(
@@ -59,6 +64,7 @@ class MainActivity : AppCompatActivity() {
     )
     private val formatValues = listOf("epub", "txt", "pdf", "html")
     private val formatLabels = listOf("EPUB", "TXT", "PDF(SoNovel)", "HTML(SoNovel)")
+    private val filterModeLabels = listOf("书名+作者", "仅书名", "仅作者")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -137,6 +143,11 @@ class MainActivity : AppCompatActivity() {
             this,
             android.R.layout.simple_spinner_dropdown_item,
             formatLabels,
+        )
+        binding.spFilterMode.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            filterModeLabels,
         )
     }
 
@@ -257,6 +268,22 @@ class MainActivity : AppCompatActivity() {
             settingsStore.saveGhProxy(binding.etGhProxy.text.toString())
             checkAppUpdate(manual = true)
         }
+
+        binding.etResultFilter.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                applyResultFilter()
+            }
+        })
+
+        binding.spFilterMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (allSearchResults.isNotEmpty()) applyResultFilter()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
     }
 
     private fun persistWebDavInputs() {
@@ -325,19 +352,51 @@ class MainActivity : AppCompatActivity() {
             setProgress(true, "正在搜书「$kw」...", 0, 0)
             try {
                 val resp = apiClient.search(settings, kw, scope)
-                searchAdapter.submitList(resp.items)
-                val errNote = if (resp.errors.isNotEmpty()) {
+                allSearchResults = resp.items
+                lastSearchErrorNote = if (resp.errors.isNotEmpty()) {
                     "（部分源异常: ${resp.errors.joinToString("; ")}）"
                 } else {
                     ""
                 }
-                binding.tvResultSummary.text = "共找到 ${resp.items.size} 条结果 $errNote"
+                binding.etResultFilter.setText("")
+                binding.resultFilterBar.visibility = if (allSearchResults.isNotEmpty()) View.VISIBLE else View.GONE
+                applyResultFilter()
             } catch (e: Exception) {
                 toast("搜索失败：${e.message}")
             } finally {
                 binding.btnSearch.isEnabled = true
                 setProgress(false)
             }
+        }
+    }
+
+    private fun applyResultFilter() {
+        val query = binding.etResultFilter.text.toString().trim().lowercase()
+        val mode = binding.spFilterMode.selectedItemPosition // 0=书名+作者, 1=仅书名, 2=仅作者
+        val tokens = query.split(Regex("\\s+")).filter { it.isNotBlank() }
+
+        val filtered = if (tokens.isEmpty()) {
+            allSearchResults
+        } else {
+            allSearchResults.filter { item ->
+                val title = item.bookName.lowercase()
+                val author = item.author.lowercase()
+                when (mode) {
+                    1 -> tokens.all { title.contains(it) }
+                    2 -> tokens.all { author.contains(it) }
+                    else -> {
+                        val combined = "$title $author"
+                        tokens.all { combined.contains(it) }
+                    }
+                }
+            }
+        }
+
+        searchAdapter.submitList(filtered)
+        binding.tvResultSummary.text = if (tokens.isEmpty()) {
+            "共找到 ${allSearchResults.size} 条结果 $lastSearchErrorNote"
+        } else {
+            "筛选后显示 ${filtered.size} / ${allSearchResults.size} 条 $lastSearchErrorNote"
         }
     }
 
